@@ -1,0 +1,9 @@
+/build/
+/build-*/
+/result
+/result-*
+*.o
+*.so
+*.a
+.cache/
+compile_commands.json

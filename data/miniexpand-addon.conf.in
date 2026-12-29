@@ -1,0 +1,12 @@
+[Addon]
+Name=MiniExpand
+Comment=Native Wayland text expander addon for Fcitx5
+Type=SharedLibrary
+Library=libminiexpand
+Category=Module
+Version=@PROJECT_VERSION@
+OnDemand=False
+Configurable=False
+
+[Addon/Dependencies]
+0=core:@FCITX5_CORE_VERSION@

@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=MiniExpand
+GenericName=Text Expander
+Comment=Minimalist native Wayland text expander for Fcitx5
+Exec=miniexpand-tray --show
+Icon=miniexpand
+Terminal=false
+Categories=Utility;
+StartupNotify=false
+StartupWMClass=io.github.dkchw.MiniExpand
+Keywords=text;expander;snippet;fcitx;wayland;

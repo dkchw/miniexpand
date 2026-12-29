@@ -1,0 +1,8 @@
+<RCC>
+    <qresource prefix="/icons">
+        <file alias="miniexpand.svg">../../data/icons/hicolor/scalable/apps/miniexpand.svg</file>
+        <file alias="miniexpand-symbolic.svg">../../data/icons/hicolor/scalable/status/miniexpand-symbolic.svg</file>
+        <file alias="miniexpand-paused-symbolic.svg">../../data/icons/hicolor/scalable/status/miniexpand-paused-symbolic.svg</file>
+        <file alias="miniexpand-pending-symbolic.svg">../../data/icons/hicolor/scalable/status/miniexpand-pending-symbolic.svg</file>
+    </qresource>
+</RCC>
