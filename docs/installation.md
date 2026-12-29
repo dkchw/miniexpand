@@ -1,6 +1,6 @@
 # MiniExpand — Installation and Deployment Guide
 
-> **Note:** Release `v1.0.0` is available via `github:dkchw/miniexpand/v1.0.0` (or follow `github:dkchw/miniexpand`). For local testing, you can also use `path:/path/to/miniexpand`.
+> **Note:** Release `v2.0.0` is available via `github:dkchw/miniexpand/v2.0.0` (or follow `github:dkchw/miniexpand`). For local testing, you can also use `path:/path/to/miniexpand`.
 
 ## 1. Developer Build
 
@@ -39,7 +39,7 @@ Merge into your existing flake, **always** following your host `nixpkgs` so Fcit
 
 ```nix
 inputs.miniexpand = {
-  url = "github:dkchw/miniexpand/v1.0.0"; # or "github:dkchw/miniexpand" to track main
+  url = "github:dkchw/miniexpand/v2.0.0"; # or "github:dkchw/miniexpand" to track main
   inputs.nixpkgs.follows = "nixpkgs";
 };
 ```
@@ -97,7 +97,13 @@ First addon installation or Fcitx5 ABI upgrade may require logging out and back 
 
 `home-manager build` and `home-manager switch --dry-run` do **not** reset temporary runtime overrides. Every real activation (including identical-config switches and rollbacks) runs `home.activation.miniexpandActivationReset` after `linkGeneration` and `onFilesChange`.
 
-> **Activation Caveat:** Home Manager has no universal transactional rollback callback. If an unrelated DAG entry running *after* `miniexpandActivationReset` fails, temporary runtime overrides may already have been cleared. Always run `miniexpand diff` or `miniexpand export --format nix --module` before switching.
+> **Activation & Recovery:** Home Manager has no universal transactional rollback callback. If an unrelated DAG entry running *after* `miniexpandActivationReset` fails, temporary runtime overrides may already have been cleared. Always run `miniexpand diff` or `miniexpand export --format nix --module` before switching. Optionally opt into `programs.miniexpand.runtime.recoverySnapshot.enable = true;` (disabled by default) to write private (`0700`/`0600`) bounded recovery snapshots before resets; if writing fails, the reset aborts safely before clearing overrides.
+
+> **Direct NixOS registration (no NixOS module required):** MiniExpand intentionally exports `packages.<system>.default` (combined package) and `homeManagerModules.default` — there is no NixOS module. Register the package directly in `i18n.inputMethod.fcitx5.addons`, preserving all existing addons (Lotus, Mozc, Chinese, Hangul) and keeping `services.fcitx5-lotus` / `keyd` / Stylix / Plasma Manager untouched.
+
+> **Before switching on `dkc-nixos`:** always run `nix build '.#nixosConfigurations.dkc-nixos.config.system.build.toplevel' --out-link result-miniexpand-system` and `home-manager build --flake '.#dkchw@dkc-nixos'` first, verify `i18n.inputMethod.fcitx5.addons` contains MiniExpand AND existing addons, and log out/in after activation instead of running `fcitx5 -r`.
+
+> **Permanent snippet removal:** exporting Nix only produces additive assignments/overrides. To delete a permanent snippet from Nix config, remove it from its original Nix source file (or disable it with `enable = false;`).
 
 ## 5. KDE Wayland Setup
 
@@ -159,7 +165,8 @@ Explicit exported files are outside the runtime reset lifecycle. Copying Nix nev
 |---|---|
 | `x86_64-linux` Nix build & CTest (5/5 suites) | Verified |
 | `aarch64-linux` Nix build | Unverified |
-| Headless Fcitx5 5.1.25 addon (`libminiexpand.so`, explicit Tab, combining marks, selection/password/preedit/missing-cap guards, inline search, pause, automatic mode echo/recursion guard) | Verified |
+| Headless Fcitx5 5.1.25 addon (`libminiexpand.so`, explicit Tab, combining marks, unfocused/Ctrl+Tab/Shift+Tab/selection/password/preedit/missing-cap guards, inline search + mouse selection revalidation + focusOut cancel, pause preserves inline search, automatic mode safely disabled/no-op) | Verified |
+| Wrapped NixOS `fcitx5-with-addons` check (exact membership of MiniExpand + preexisting addon fixture + exposed `.so`/`.conf`) | Verified |
 | Live KDE Wayland `miniexpand-tray` (SNI, D-Bus `io.github.dkchw.MiniExpand`, single-instance forwarding, clean exit) | Verified |
 | Live KDE Wayland Fcitx5 native expansion (Qt/GTK/Firefox/Chromium/terminal/XWayland) | Unverified — requires system rebuild + relogin |
 | Vietnamese Telex (`fcitx5-lotus`), German layout / dead keys, CJK preedit live coexistence | Unverified — manual test required |

@@ -39,15 +39,13 @@ private:
 
     void onPreKeyEvent(fcitx::KeyEvent &event);
     void onPostKeyEvent(fcitx::KeyEvent &event);
-    void onSurroundingTextUpdated(fcitx::SurroundingTextUpdatedEvent &event);
-    void onInvalidateContext(fcitx::InputContext *ic);
+    void onInvalidateContext(fcitx::InputContext *ic, bool destroyed = false);
 
     void handleInlineKeyEvent(fcitx::KeyEvent &event, MiniExpandContextState *state);
     void updateInlinePanel(fcitx::InputContext *ic, MiniExpandContextState *state);
-    void cancelInline(fcitx::InputContext *ic, MiniExpandContextState *state);
+    void cancelInline(fcitx::InputContext *ic, MiniExpandContextState *state, bool destroyed = false);
 
     void tryExplicitExpansion(fcitx::KeyEvent &event, MiniExpandContextState *state);
-    void tryAutomaticExpansion(fcitx::InputContext *ic, MiniExpandContextState *state);
 
     fcitx::Instance *instance_;
     fcitx::FactoryFor<MiniExpandContextState> stateFactory_;

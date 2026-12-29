@@ -20,7 +20,7 @@
 
 stdenv.mkDerivation {
   pname = "miniexpand";
-  version = "1.0.0";
+  version = "2.0.0";
 
   src = lib.fileset.toSource {
     root = ../.;
@@ -78,6 +78,15 @@ stdenv.mkDerivation {
     export NIX_STATE_DIR="$TMPDIR/nix-state"
     export NIX_STORE_DIR="/nix/store"
     mkdir -p "$HOME" "$XDG_CACHE_HOME" "$NIX_STATE_DIR"
+    # Verify all required CTest suites are registered (never pass silently with 0 tests).
+    CTEST_LIST="$(ctest -N)"
+    echo "$CTEST_LIST"
+    for _suite in core_unit nix_export_unit state_concurrency cli_integration fcitx5_addon_integration; do
+      if ! echo "$CTEST_LIST" | grep -qw "$_suite"; then
+        echo "ERROR: required CTest suite '$_suite' is missing!" >&2
+        exit 1
+      fi
+    done
     ctest --output-on-failure
     runHook postCheck
   '';
@@ -87,6 +96,11 @@ stdenv.mkDerivation {
       --suffix PATH : "${lib.makeBinPath [ wl-clipboard rofi libnotify ]}"
     wrapProgram "$out/bin/miniexpand" \
       --suffix PATH : "${lib.makeBinPath [ wl-clipboard rofi libnotify ]}"
+    # Verify Fcitx5 addon artifact and metadata layout.
+    test -f "$out/lib/fcitx5/libminiexpand.so"
+    test -f "$out/share/fcitx5/addon/miniexpand.conf"
+    grep -q '^Library=libminiexpand$' "$out/share/fcitx5/addon/miniexpand.conf"
+    grep -q '^Category=Module$' "$out/share/fcitx5/addon/miniexpand.conf"
     # Verify Qt is never linked into the Fcitx5 addon or CLI binary.
     if ldd "$out/lib/fcitx5/libminiexpand.so" | grep -qi 'libQt6'; then
       echo "ERROR: libminiexpand.so must not link against Qt6!" >&2

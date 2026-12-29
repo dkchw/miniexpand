@@ -95,14 +95,14 @@ int main(int argc, char *argv[]) {
         const bool showPending = showPendingIndicator && snap->base.runtime.warnOnUncommittedChanges;
 
         trayIcon->setIcon(renderStatusIcon(paused, showPending ? pending : 0, app.palette()));
-        QString tooltip = QString("MiniExpand — %1").arg(paused ? "Paused" : "Active");
+        QString tooltip = QString("MiniExpand — %1").arg(paused ? "Expansion paused (lookup available)" : "Active");
         if (pending > 0) {
             tooltip += QString(" (%1 pending change%2)").arg(pending).arg(pending == 1 ? "" : "s");
         }
         trayIcon->setToolTip(tooltip);
 
         if (pauseAction) {
-            pauseAction->setText(paused ? "Resume" : "Pause");
+            pauseAction->setText(paused ? "Resume expansion" : "Pause expansion");
             pauseAction->setEnabled(snap->baseLoaded && snap->base.runtime.enable);
         }
         if (exportAction) {
@@ -135,7 +135,7 @@ int main(int argc, char *argv[]) {
         trayIcon = new QSystemTrayIcon(&app);
         trayMenu = new QMenu(&window);
 
-        pauseAction = trayMenu->addAction("Pause", [&]() {
+        pauseAction = trayMenu->addAction("Pause expansion", [&]() {
             auto snap = model.snapshot();
             if (snap) (void)model.setGlobalEnabled(!snap->effectiveEnabled);
         });

@@ -125,6 +125,60 @@ int main() {
                           serializeOverridesJson(afterResetSnap->overrides), 0600));
     CHECK(watcher.consumeEvents());
 
+    // 6. Optional recovery snapshot: disabled by default, opt-in private 0700/0600 + bounded retention
+    auto noRecDir = stateDir / "recovery";
+    CHECK(!std::filesystem::exists(noRecDir));
+
+    auto recOpts = ResetOptions{};
+    recOpts.resetBothStateDirs = true;
+    recOpts.enableRecoverySnapshot = true;
+    recOpts.maxRecoverySnapshots = 2;
+
+    std::vector<std::filesystem::path> createdSnaps;
+    for (int i = 0; i < 4; ++i) {
+        auto m = mutateOverrides(ovPaths, [i](const BaseConfig &, OverridesConfig &ov) {
+            MutationResult mr;
+            ov.profiles["p"].snippets[":r" + std::to_string(i)].replace = "val" + std::to_string(i);
+            mr.ok = true;
+            return mr;
+        });
+        CHECK(m.ok);
+        auto rr = resetOverridesAtomic(ovPaths, recOpts);
+        CHECK(rr.ok && rr.discardedChanges == 1 && rr.recoveryFiles.size() == 1);
+    }
+    CHECK(std::filesystem::is_directory(noRecDir));
+    struct stat dirSt{};
+    CHECK(::stat(noRecDir.c_str(), &dirSt) == 0 && (dirSt.st_mode & 0077) == 0);
+    size_t recCount = 0;
+    for (const auto &entry : std::filesystem::directory_iterator(noRecDir)) {
+        if (entry.is_regular_file()) {
+            ++recCount;
+            struct stat fst{};
+            CHECK(::stat(entry.path().c_str(), &fst) == 0 && (fst.st_mode & 0077) == 0);
+        }
+    }
+    CHECK(recCount == 2); // bounded retention
+
+    // 7. Recovery snapshot failure MUST abort reset and preserve overrides + token
+    auto keepMut = mutateOverrides(ovPaths, [](const BaseConfig &, OverridesConfig &ov) {
+        MutationResult mr;
+        ov.profiles["p"].snippets[":preserve"].replace = "must-survive";
+        mr.ok = true;
+        return mr;
+    });
+    CHECK(keepMut.ok);
+    const std::string tokenBeforeFail = keepMut.snapshot->activationToken;
+    std::filesystem::remove_all(noRecDir);
+    // Replace recovery directory with a regular file so ensureSecureDir fails
+    CHECK(atomicWriteFile(noRecDir, "blocker", 0600));
+    auto failReset = resetOverridesAtomic(ovPaths, recOpts);
+    CHECK(!failReset.ok);
+    auto survivedSnap = loadSnapshot(ovPaths);
+    CHECK(survivedSnap->overridesValid);
+    CHECK(survivedSnap->activationToken == tokenBeforeFail);
+    CHECK(survivedSnap->findActiveByTrigger(":preserve") != nullptr);
+    std::filesystem::remove(noRecDir);
+
     std::error_code ec;
     std::filesystem::remove_all(tmpRoot, ec);
 

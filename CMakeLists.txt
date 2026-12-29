@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(miniexpand VERSION 1.0.0 LANGUAGES CXX)
+project(miniexpand VERSION 2.0.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -191,39 +191,37 @@ if(BUILD_TESTING)
     )
 
     if(MINIEXPAND_BUILD_FCITX5)
-        find_package(Fcitx5ModuleTestFrontend QUIET)
-        find_package(Fcitx5ModuleTestIM QUIET)
-        if(Fcitx5ModuleTestFrontend_FOUND AND Fcitx5ModuleTestIM_FOUND)
-            # Stage addon conf for fcitx::setupTestingEnvironmentPath
-            add_custom_command(
-                OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/test_fcitx5_data/addon/miniexpand.conf
-                COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/test_fcitx5_data/addon
-                COMMAND ${CMAKE_COMMAND} -E copy
-                    ${CMAKE_CURRENT_BINARY_DIR}/miniexpand.conf
-                    ${CMAKE_CURRENT_BINARY_DIR}/test_fcitx5_data/addon/miniexpand.conf
-                DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/miniexpand.conf
-            )
-            add_custom_target(stage_test_fcitx5_addon ALL
-                DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/test_fcitx5_data/addon/miniexpand.conf
-            )
+        find_package(Fcitx5ModuleTestFrontend REQUIRED)
+        find_package(Fcitx5ModuleTestIM REQUIRED)
+        # Stage addon conf for fcitx::setupTestingEnvironmentPath
+        add_custom_command(
+            OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/test_fcitx5_data/addon/miniexpand.conf
+            COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/test_fcitx5_data/addon
+            COMMAND ${CMAKE_COMMAND} -E copy
+                ${CMAKE_CURRENT_BINARY_DIR}/miniexpand.conf
+                ${CMAKE_CURRENT_BINARY_DIR}/test_fcitx5_data/addon/miniexpand.conf
+            DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/miniexpand.conf
+        )
+        add_custom_target(stage_test_fcitx5_addon ALL
+            DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/test_fcitx5_data/addon/miniexpand.conf
+        )
 
-            add_executable(test_fcitx5_addon tests/test_fcitx5_addon.cpp)
-            add_dependencies(test_fcitx5_addon miniexpand_fcitx5 stage_test_fcitx5_addon)
-            target_link_libraries(test_fcitx5_addon PRIVATE
-                miniexpand_core
-                Fcitx5::Core
-                Fcitx5::Utils
-                Fcitx5::Module::TestFrontend
-                Fcitx5::Module::TestIM
-            )
-            target_compile_definitions(test_fcitx5_addon PRIVATE
-                MINIEXPAND_TEST_BINARY_DIR="${CMAKE_CURRENT_BINARY_DIR}"
-                MINIEXPAND_TEST_ADDON_DIR="$<TARGET_FILE_DIR:miniexpand_fcitx5>"
-                MINIEXPAND_TEST_DATA_DIR="${CMAKE_CURRENT_BINARY_DIR}/test_fcitx5_data"
-                FCITX5_SYSTEM_ADDON_DIR="${Fcitx5Core_DIR}/../../../lib/fcitx5"
-                FCITX5_SYSTEM_DATA_DIR="${Fcitx5Core_DIR}/../../../share/fcitx5"
-            )
-            add_test(NAME fcitx5_addon_integration COMMAND test_fcitx5_addon)
-        endif()
+        add_executable(test_fcitx5_addon tests/test_fcitx5_addon.cpp)
+        add_dependencies(test_fcitx5_addon miniexpand_fcitx5 stage_test_fcitx5_addon)
+        target_link_libraries(test_fcitx5_addon PRIVATE
+            miniexpand_core
+            Fcitx5::Core
+            Fcitx5::Utils
+            Fcitx5::Module::TestFrontend
+            Fcitx5::Module::TestIM
+        )
+        target_compile_definitions(test_fcitx5_addon PRIVATE
+            MINIEXPAND_TEST_BINARY_DIR="${CMAKE_CURRENT_BINARY_DIR}"
+            MINIEXPAND_TEST_ADDON_DIR="$<TARGET_FILE_DIR:miniexpand_fcitx5>"
+            MINIEXPAND_TEST_DATA_DIR="${CMAKE_CURRENT_BINARY_DIR}/test_fcitx5_data"
+            FCITX5_SYSTEM_ADDON_DIR="${Fcitx5Core_DIR}/../../../lib/fcitx5"
+            FCITX5_SYSTEM_DATA_DIR="${Fcitx5Core_DIR}/../../../share/fcitx5"
+        )
+        add_test(NAME fcitx5_addon_integration COMMAND test_fcitx5_addon)
     endif()
 endif()

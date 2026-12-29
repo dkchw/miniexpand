@@ -22,11 +22,19 @@ struct MutationResult {
     std::shared_ptr<const ResolvedSnapshot> snapshot;
 };
 
+struct ResetOptions {
+    bool resetBothStateDirs = true;
+    // Optional override; if nullopt, uses base.runtime.recoverySnapshot settings (default disabled).
+    std::optional<bool> enableRecoverySnapshot;
+    std::optional<int> maxRecoverySnapshots;
+};
+
 struct ResetResult {
     bool ok = false;
     size_t discardedChanges = 0;
     uint64_t newRevision = 0;
     std::string newToken;
+    std::vector<std::filesystem::path> recoveryFiles;
     std::string error;
 };
 
@@ -45,7 +53,13 @@ MutationResult mutateOverrides(
     const OverrideMutator &mutator);
 
 // Atomically clears overrides, generates a fresh random activation token, and publishes both under flock.
-// Also cleans ephemeral runtime dir if present so switching persistAcrossReboot never leaves stale state.
+// Optionally writes a private (0700 dir / 0600 file) bounded recovery snapshot BEFORE clearing overrides;
+// if enabled recovery snapshot writing fails, aborts reset leaving overrides and token untouched.
+ResetResult resetOverridesAtomic(
+    const PathOverrides &pathOverrides,
+    const ResetOptions &options);
+
+// Convenience overload preserving existing call sites (recovery controlled by base config, default false).
 ResetResult resetOverridesAtomic(
     const PathOverrides &pathOverrides,
     bool resetBothStateDirs = true);

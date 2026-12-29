@@ -8,7 +8,10 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <chrono>
 #include <cstring>
+#include <ctime>
+#include <iomanip>
 #include <random>
 #include <set>
 #include <sstream>
@@ -123,6 +126,60 @@ bool fsyncDir(const std::filesystem::path &dir) {
     int rc = ::fsync(dfd);
     ::close(dfd);
     return rc == 0;
+}
+
+std::string utcTimestampCompact() {
+    const auto now = std::chrono::system_clock::now();
+    const std::time_t tt = std::chrono::system_clock::to_time_t(now);
+    std::tm utc{};
+    (void)::gmtime_r(&tt, &utc);
+    std::ostringstream os;
+    os << std::put_time(&utc, "%Y%m%dT%H%M%SZ");
+    return os.str();
+}
+
+bool writeRecoverySnapshotAndPrune(
+    const std::filesystem::path &stateDir,
+    std::string_view rawOverridesJson,
+    uint64_t prevRev,
+    int maxSnapshots,
+    std::filesystem::path &createdPathOut,
+    std::string *errorOut) {
+    const auto recoveryDir = stateDir / "recovery";
+    if (!ensureSecureDir(recoveryDir, errorOut)) {
+        return false;
+    }
+
+    const std::string suffix = generateActivationToken().substr(0, 8);
+    const std::string name = "recovery-" + utcTimestampCompact() +
+                             "-rev" + std::to_string(prevRev) +
+                             "-" + suffix + ".json";
+    const auto target = recoveryDir / name;
+    if (!atomicWriteFile(target, rawOverridesJson, 0600, errorOut)) {
+        return false;
+    }
+    createdPathOut = target;
+
+    // Bounded retention: keep newest maxSnapshots recovery-*.json files.
+    std::error_code ec;
+    std::vector<std::filesystem::path> entries;
+    for (const auto &entry : std::filesystem::directory_iterator(recoveryDir, ec)) {
+        if (!entry.is_regular_file(ec)) continue;
+        const auto fname = entry.path().filename().string();
+        if (fname.rfind("recovery-", 0) == 0 && entry.path().extension() == ".json") {
+            entries.push_back(entry.path());
+        }
+    }
+    std::sort(entries.begin(), entries.end());
+    const size_t keep = static_cast<size_t>(std::max(1, maxSnapshots));
+    if (entries.size() > keep) {
+        const size_t removeCount = entries.size() - keep;
+        for (size_t i = 0; i < removeCount; ++i) {
+            std::filesystem::remove(entries[i], ec);
+        }
+        (void)fsyncDir(recoveryDir);
+    }
+    return true;
 }
 
 } // namespace
@@ -483,19 +540,34 @@ MutationResult mutateOverrides(
 ResetResult resetOverridesAtomic(
     const PathOverrides &pathOverrides,
     bool resetBothStateDirs) {
+    ResetOptions opts;
+    opts.resetBothStateDirs = resetBothStateDirs;
+    return resetOverridesAtomic(pathOverrides, opts);
+}
+
+ResetResult resetOverridesAtomic(
+    const PathOverrides &pathOverrides,
+    const ResetOptions &options) {
     ResetResult res;
     const Paths paths = resolvePaths(pathOverrides);
 
     auto baseRes = loadAndValidateBaseConfig(paths.configFile);
+    const bool keepRecovery = options.enableRecoverySnapshot.value_or(
+        baseRes.ok ? baseRes.value.runtime.recoverySnapshot.enable : false);
+    const int maxRecovery = std::clamp(
+        options.maxRecoverySnapshots.value_or(
+            baseRes.ok ? baseRes.value.runtime.recoverySnapshot.maxSnapshots : 5),
+        1, 100);
+
     std::vector<std::filesystem::path> dirsToReset;
     if (!paths.persistentStateDir.empty()) {
         dirsToReset.push_back(paths.persistentStateDir);
     }
-    if (resetBothStateDirs && !paths.ephemeralStateDir.empty() &&
+    if (options.resetBothStateDirs && !paths.ephemeralStateDir.empty() &&
         paths.ephemeralStateDir != paths.persistentStateDir) {
         dirsToReset.push_back(paths.ephemeralStateDir);
     }
-    if (!resetBothStateDirs && baseRes.ok && !baseRes.value.runtime.persistAcrossReboot) {
+    if (!options.resetBothStateDirs && baseRes.ok && !baseRes.value.runtime.persistAcrossReboot) {
         dirsToReset.clear();
         if (!paths.ephemeralStateDir.empty()) {
             dirsToReset.push_back(paths.ephemeralStateDir);
@@ -527,6 +599,7 @@ ResetResult resetOverridesAtomic(
         }
 
         uint64_t prevRev = 0;
+        size_t dirDiscarded = 0;
         bool missing = false;
         auto ovText = readFileString(overridesFileIn(dir), nullptr, &missing);
         if (ovText.has_value()) {
@@ -535,7 +608,7 @@ ResetResult resetOverridesAtomic(
                 prevRev = parsed.value.revision;
                 if (baseRes.ok) {
                     auto snap = resolveSnapshot(baseRes.value, parsed.value, true, true);
-                    totalDiscarded += snap.pendingChangeCount;
+                    dirDiscarded = snap.pendingChangeCount;
                 } else {
                     // Best-effort count when base config isn't readable yet
                     size_t fallbackCount = 0;
@@ -545,11 +618,24 @@ ResetResult resetOverridesAtomic(
                         if (pov.priority.has_value()) ++fallbackCount;
                         fallbackCount += pov.snippets.size();
                     }
-                    totalDiscarded += fallbackCount;
+                    dirDiscarded = fallbackCount;
                 }
             }
         }
 
+        // Write optional private recovery snapshot BEFORE clearing overrides or rotating token.
+        // If writing fails, abort reset cleanly so pending state is preserved.
+        if (keepRecovery && ovText.has_value() && dirDiscarded > 0) {
+            std::filesystem::path created;
+            std::string recErr;
+            if (!writeRecoverySnapshotAndPrune(dir, *ovText, prevRev, maxRecovery, created, &recErr)) {
+                res.error = "Recovery snapshot failed (reset aborted; overrides preserved): " + recErr;
+                return res;
+            }
+            res.recoveryFiles.push_back(std::move(created));
+        }
+
+        totalDiscarded += dirDiscarded;
         const uint64_t nextRev = prevRev + 1;
         highestRevision = std::max(highestRevision, nextRev);
 

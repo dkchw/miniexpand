@@ -43,12 +43,11 @@ MiniExpandAddon::MiniExpandAddon(fcitx::Instance *instance)
         fcitx::EventWatcherPhase::PostInputMethod,
         [this](fcitx::KeyEvent &event) { onPostKeyEvent(event); }));
 
-    // Automatic mode (strictly capability-gated & reentrancy-guarded)
-    eventHandlers_.push_back(instance_->watchEvent<fcitx::EventType::InputContextSurroundingTextUpdated>(
-        fcitx::EventWatcherPhase::PostInputMethod,
-        [this](fcitx::SurroundingTextUpdatedEvent &event) { onSurroundingTextUpdated(event); }));
+    // Automatic mode is intentionally disabled in V2: Fcitx5's SurroundingTextUpdatedEvent
+    // carries no origin/reason metadata to distinguish freshly typed commits from mouse clicks,
+    // cursor movement, paste, undo/redo, or app-generated edits. Explicit mode remains default.
 
-    // Invalidation hooks: clear pending inline/observation state on focus, reset, IM switch, capability change, destroy
+    // Invalidation hooks: clear pending inline state on focus, reset, IM switch, capability change, destroy
     eventHandlers_.push_back(instance_->watchEvent<fcitx::EventType::InputContextFocusIn>(
         fcitx::EventWatcherPhase::PreInputMethod,
         [this](fcitx::FocusInEvent &event) { onInvalidateContext(event.inputContext()); }));
@@ -66,7 +65,7 @@ MiniExpandAddon::MiniExpandAddon(fcitx::Instance *instance)
         [this](fcitx::CapabilityChangedEvent &event) { onInvalidateContext(event.inputContext()); }));
     eventHandlers_.push_back(instance_->watchEvent<fcitx::EventType::InputContextDestroyed>(
         fcitx::EventWatcherPhase::PreInputMethod,
-        [this](fcitx::InputContextDestroyedEvent &event) { onInvalidateContext(event.inputContext()); }));
+        [this](fcitx::InputContextDestroyedEvent &event) { onInvalidateContext(event.inputContext(), true); }));
 }
 
 MiniExpandAddon::~MiniExpandAddon() {
@@ -99,6 +98,11 @@ void MiniExpandAddon::reloadConfig() {
                  << " overridesValid=" << snap->overridesValid;
     for (const auto &diag : snap->diagnostics) {
         FCITX_WARN() << "MiniExpand diagnostic: " << diag;
+    }
+    if (snap->baseLoaded && snap->base.settings.expansionMode == ExpansionMode::Automatic) {
+        FCITX_WARN() << "MiniExpand automatic mode is disabled as unsupported on general Fcitx5 "
+                        "frontends (SurroundingTextUpdatedEvent lacks commit origin metadata). "
+                        "No automatic expansions will occur; use explicit mode or inline search.";
     }
 
     // Re-arm directory watcher if active state directory changed
@@ -217,15 +221,15 @@ bool MiniExpandAddon::canUseSurroundingText(
     return true;
 }
 
-void MiniExpandAddon::onInvalidateContext(fcitx::InputContext *ic) {
+void MiniExpandAddon::onInvalidateContext(fcitx::InputContext *ic, bool destroyed) {
     if (!ic) return;
     auto *state = ic->propertyFor(&stateFactory_);
     if (!state) return;
     if (state->inlineActive) {
-        cancelInline(ic, state);
+        cancelInline(ic, state, destroyed);
+    } else {
+        state->resetAll();
     }
-    state->clearObservation();
-    state->awaitingPostExpansionUpdate = false;
 }
 
 void MiniExpandAddon::onPreKeyEvent(fcitx::KeyEvent &event) {
@@ -234,8 +238,10 @@ void MiniExpandAddon::onPreKeyEvent(fcitx::KeyEvent &event) {
     auto *state = ic->propertyFor(&stateFactory_);
     if (!state || !state->inlineActive) return;
 
-    // If focus context became unsafe mid-search, cancel immediately without modifying client text.
-    if (isContextUnsafe(ic) || instance_->isComposing(ic)) {
+    // If context lost focus, changed identity, became unsafe, or entered composition, cancel without mutating client text.
+    if (!ic->hasFocus() || ic->uuid() != state->inlineContextUuid ||
+        isContextUnsafe(ic) || instance_->isComposing(ic) ||
+        !ic->inputPanel().clientPreedit().empty()) {
         cancelInline(ic, state);
         return;
     }
@@ -250,7 +256,7 @@ void MiniExpandAddon::onPostKeyEvent(fcitx::KeyEvent &event) {
         return;
     }
     auto *ic = event.inputContext();
-    if (!ic || !matcher_) return;
+    if (!ic || !ic->hasFocus() || !matcher_) return;
     auto *state = ic->propertyFor(&stateFactory_);
     if (!state || state->inlineActive || state->reentrancyDepth > 0) {
         return;
@@ -261,20 +267,26 @@ void MiniExpandAddon::onPostKeyEvent(fcitx::KeyEvent &event) {
         return;
     }
 
-    // Inline search shortcut: works even when paused or when surrounding text is unsupported,
-    // as long as there is no password/sensitive hint and no active composition/candidate panel.
+    // Inline search shortcut: works even when expansion is paused or surrounding text is unsupported,
+    // as long as focus is active, there is no password/sensitive hint, no selection, and no active composition/candidate panel.
     if (event.check(inlineSearchKey_)) {
         if (isContextUnsafe(ic) || hasActiveComposition(ic)) {
             return;
         }
+        const auto &surr = ic->surroundingText();
+        if (ic->capabilityFlags().test(fcitx::CapabilityFlag::SurroundingText) &&
+            surr.isValid() && surr.cursor() != surr.anchor()) {
+            return;
+        }
         state->inlineActive = true;
         state->inlineQuery.clear();
+        state->inlineContextUuid = ic->uuid();
         updateInlinePanel(ic, state);
         event.filterAndAccept();
         return;
     }
 
-    // Explicit Tab expansion (default mode)
+    // Explicit confirm-key expansion (default mode). Automatic mode is safely disabled in V2.
     if (snap->base.settings.expansionMode == ExpansionMode::Explicit && event.check(confirmKey_)) {
         tryExplicitExpansion(event, state);
     }
@@ -286,7 +298,8 @@ void MiniExpandAddon::tryExplicitExpansion(fcitx::KeyEvent &event, MiniExpandCon
     if (!snap || !snap->effectiveEnabled) {
         return;
     }
-    if (isContextUnsafe(ic) || hasActiveComposition(ic)) {
+    if (!ic || !ic->hasFocus() || state->reentrancyDepth > 0 ||
+        isContextUnsafe(ic) || hasActiveComposition(ic)) {
         return;
     }
 
@@ -305,10 +318,16 @@ void MiniExpandAddon::tryExplicitExpansion(fcitx::KeyEvent &event, MiniExpandCon
         return;
     }
 
-    ReentrancyGuard guard(state->reentrancyDepth);
-    state->awaitingPostExpansionUpdate = true;
+    // Revalidate context safety and surrounding text state immediately before issuing requests.
+    // Note: deleteSurroundingText and commitString are separate frontend requests and are not
+    // guaranteed atomic across all Wayland/X11 clients.
+    if (!ic->hasFocus() || isContextUnsafe(ic) || hasActiveComposition(ic) ||
+        !ic->surroundingText().isValid() ||
+        ic->surroundingText().cursor() != ic->surroundingText().anchor()) {
+        return;
+    }
 
-    // Native Fcitx5 replacement: UCS-4 code point units per InputContext::deleteSurroundingTextImpl contract.
+    ReentrancyGuard guard(state->reentrancyDepth);
     ic->deleteSurroundingText(-static_cast<int>(delChars), static_cast<unsigned int>(delChars));
     if (!match->snippet->replace.empty()) {
         ic->commitString(match->snippet->replace);
@@ -316,84 +335,30 @@ void MiniExpandAddon::tryExplicitExpansion(fcitx::KeyEvent &event, MiniExpandCon
     event.filterAndAccept();
 }
 
-void MiniExpandAddon::onSurroundingTextUpdated(fcitx::SurroundingTextUpdatedEvent &event) {
-    auto *ic = event.inputContext();
-    if (!ic || !matcher_) return;
-    auto *state = ic->propertyFor(&stateFactory_);
-    if (!state || state->inlineActive || state->reentrancyDepth > 0) return;
-
-    const auto snap = matcher_->snapshot();
-    if (!snap || !snap->baseLoaded || snap->base.settings.expansionMode != ExpansionMode::Automatic) {
-        return;
-    }
-    tryAutomaticExpansion(ic, state);
-}
-
-void MiniExpandAddon::tryAutomaticExpansion(fcitx::InputContext *ic, MiniExpandContextState *state) {
-    const auto snap = matcher_->snapshot();
-    if (!snap || !snap->effectiveEnabled) {
-        state->clearObservation();
-        return;
-    }
-    // Disable automatic mode on XIM or any client lacking safe surrounding text/safety guarantees.
-    if (ic->frontendName() == "xim" || isContextUnsafe(ic) || hasActiveComposition(ic)) {
-        state->clearObservation();
-        return;
-    }
-
-    std::string_view beforeCursor;
-    unsigned int cursor = 0;
-    if (!canUseSurroundingText(ic, beforeCursor, cursor)) {
-        state->clearObservation();
-        return;
-    }
-
-    const uint64_t hash = fnv1a64(beforeCursor);
-    if (state->awaitingPostExpansionUpdate) {
-        state->awaitingPostExpansionUpdate = false;
-        state->lastObservedValid = true;
-        state->lastObservedHash = hash;
-        state->lastObservedCursor = cursor;
-        return;
-    }
-
-    const bool forwardCommit = state->lastObservedValid &&
-                               cursor > state->lastObservedCursor &&
-                               hash != state->lastObservedHash;
-
-    state->lastObservedValid = true;
-    state->lastObservedHash = hash;
-    state->lastObservedCursor = cursor;
-
-    if (!forwardCommit) {
-        return;
-    }
-
-    auto match = matcher_->matchSuffix(beforeCursor, /*requireBoundary=*/true);
-    if (!match.has_value() || !match->snippet) {
-        return;
-    }
-    const size_t delChars = match->matchedOriginalCodepoints;
-    if (delChars == 0 || delChars > cursor) {
-        return;
-    }
-
-    ReentrancyGuard guard(state->reentrancyDepth);
-    state->awaitingPostExpansionUpdate = true;
-    ic->deleteSurroundingText(-static_cast<int>(delChars), static_cast<unsigned int>(delChars));
-    if (!match->snippet->replace.empty()) {
-        ic->commitString(match->snippet->replace);
-    }
-}
-
 void MiniExpandAddon::commitInlineCandidate(fcitx::InputContext *ic, const std::string &replacement) {
-    if (!ic) return;
+    if (!ic || !ic->hasFocus()) return;
     auto *state = ic->propertyFor(&stateFactory_);
-    if (!state) return;
+    if (!state || !state->inlineActive || state->reentrancyDepth > 0) return;
+
+    // Revalidate identity, sensitive hints, composition, and selection immediately before insertion
+    // (critical for mouse-driven candidate selection via KIMPanel/ClassicUI).
+    if (ic->uuid() != state->inlineContextUuid ||
+        isContextUnsafe(ic) ||
+        instance_->isComposing(ic) ||
+        !ic->inputPanel().clientPreedit().empty()) {
+        cancelInline(ic, state);
+        return;
+    }
+    if (ic->capabilityFlags().test(fcitx::CapabilityFlag::SurroundingText)) {
+        const auto &surr = ic->surroundingText();
+        if (surr.isValid() && surr.cursor() != surr.anchor()) {
+            cancelInline(ic, state);
+            return;
+        }
+    }
 
     ReentrancyGuard guard(state->reentrancyDepth);
     state->clearInline();
-    state->awaitingPostExpansionUpdate = true;
     ic->inputPanel().reset();
     ic->updateUserInterface(fcitx::UserInterfaceComponent::InputPanel, true);
     if (!replacement.empty()) {
@@ -401,10 +366,13 @@ void MiniExpandAddon::commitInlineCandidate(fcitx::InputContext *ic, const std::
     }
 }
 
-void MiniExpandAddon::cancelInline(fcitx::InputContext *ic, MiniExpandContextState *state) {
+void MiniExpandAddon::cancelInline(fcitx::InputContext *ic, MiniExpandContextState *state, bool destroyed) {
     state->clearInline();
+    if (!ic) return;
     ic->inputPanel().reset();
-    ic->updateUserInterface(fcitx::UserInterfaceComponent::InputPanel, true);
+    if (!destroyed) {
+        ic->updateUserInterface(fcitx::UserInterfaceComponent::InputPanel, true);
+    }
 }
 
 void MiniExpandAddon::updateInlinePanel(fcitx::InputContext *ic, MiniExpandContextState *state) {

@@ -107,6 +107,8 @@ This document matches the implemented Home Manager module ([nix/home-manager.nix
 | `runtime.persistAcrossReboot` | `bool` | `true` |
 | `runtime.resetOnHomeManagerSwitch` | `bool` (asserted `true` in v1) | `true` |
 | `runtime.warnOnUncommittedChanges` | `bool` | `true` |
+| `runtime.recoverySnapshot.enable` | `bool` | `false` |
+| `runtime.recoverySnapshot.maxSnapshots` | `ints.between 1 100` | `5` |
 | `lookup.backend` | `enum "rofi" "qt"` | `"rofi"` |
 | `lookup.showDisabled` | `bool` | `false` |
 | `lookup.showShadowed` | `bool` | `true` |
@@ -126,7 +128,10 @@ This document matches the implemented Home Manager module ([nix/home-manager.nix
 - **Validation**: build-time Home Manager assertions check safety flags, ASCII IDs (`[A-Za-z0-9_-]+`), preset references, and obvious trigger control characters; `miniexpand validate` also runs at build time to enforce strict RFC 3629 UTF-8, full C0/DEL/C1 control-character rejection, duplicate JSON key rejection, and ICU Unicode case-folding collision detection.
 - **`runtime.enable = false`**: disables CLI and tray mutations while preserving lookup and status inspection.
 - **`runtime.persistAcrossReboot = false`**: stores overrides in `$XDG_RUNTIME_DIR/miniexpand/` instead of `$XDG_STATE_HOME/miniexpand/`. If `XDG_RUNTIME_DIR` is unset, runtime mutations refuse with an error instead of falling back to `/tmp`.
-- **`expansionMode = "automatic"`**: disabled automatically on clients without `CapabilityFlag::SurroundingText`, on XIM frontends, during composition/preedit, in password/sensitive contexts, or when a selection is active. Uses a hash/cursor echo guard to prevent recursive expansion.
+- **`expansionMode = "automatic"`**: **unsupported / safe no-op in V2**. Fcitx5's `SurroundingTextUpdatedEvent` carries no origin metadata to distinguish freshly typed commits from mouse clicks, cursor movement, paste, undo/redo, or app-generated edits. The enum value remains accepted for backward compatibility, emits diagnostics in `status`/`doctor`/addon logs/tray UI, and never deletes or modifies text. Use `"explicit"` (default) or inline search (`Control+semicolon`).
+- **`runtime.recoverySnapshot`**: disabled by default (`enable = false`). When opted in, activation reset writes a private atomic copy (`<stateDir>/recovery/`, mode `0700` dir / `0600` file, bounded to `maxSnapshots` files) **before** clearing `overrides.json` or rotating `activation.token`. Recovery files are never loaded as active state. If writing the recovery snapshot fails, the reset aborts and leaves existing overrides and token intact.
+- **Explicit suffix matching & non-atomicity**: explicit mode matches exact trigger suffixes immediately before the cursor (punctuation-prefixed triggers such as `:dka` work anywhere; suffix matches inside words are permitted for backward compatibility). Native `deleteSurroundingText` and `commitString` are separate frontend requests and are **not guaranteed atomic** across all Wayland/X11 clients.
+- **Pause semantics**: pausing stops native text expansion only; manual lookup (`miniexpand lookup`, `get`, `copy`, and inline search) remains available, so tray labels read `"Pause expansion"` / `"[Expansion paused]"`.
 
 ## 3. Modular Profiles
 
@@ -219,10 +224,10 @@ miniexpand tray
 miniexpand manage [--tab profiles|snippets|add]
 miniexpand diff [--json]
 miniexpand export [--format nix] [--profile <ID> --trigger <TRIGGER>] [--module | --relative] [--output PATH]
-miniexpand reset [--yes]
+miniexpand reset [--yes] [--keep-recovery [MAX]]
 miniexpand validate [--config PATH]
 miniexpand doctor [--json]
-miniexpand internal activation-reset [--config PATH] [--state-dir DIR] [--runtime-dir DIR] [--notify]
+miniexpand internal activation-reset [--config PATH] [--state-dir DIR] [--runtime-dir DIR] [--notify] [--keep-recovery [MAX]]
 ```
 
 Exit codes: `0` success, `1` runtime failure, `2` usage/config/validation error, `3` not found. Machine output goes to `stdout`; diagnostics go to `stderr`.

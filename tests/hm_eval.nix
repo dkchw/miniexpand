@@ -75,6 +75,14 @@ let
       programs.miniexpand.tray.showNotifications = false;
     }
   ).config;
+  cfgRecovery = (
+    evalHm {
+      programs.miniexpand.runtime.recoverySnapshot = {
+        enable = true;
+        maxSnapshots = 2;
+      };
+    }
+  ).config;
   cfgBadSafety = evalHm { programs.miniexpand.settings.disableInPasswordFields = false; };
   cfgBadPreset = evalHm { programs.miniexpand.presets.broken.profiles = [ "does-not-exist" ]; };
 
@@ -124,6 +132,8 @@ pkgs.runCommand "miniexpand-hm-eval-check"
               builtins.readFile (builtins.head cfgNoPendingNoNotify.xdg.autostart.entries)
             ) != null
           ) true)
+          (assertEq "recovery snapshot defaults off" cfgXdg.programs.miniexpand.runtime.recoverySnapshot.enable false)
+          (assertEq "recovery snapshot opt-in config" cfgRecovery.programs.miniexpand.runtime.recoverySnapshot.enable true)
         ];
       in
       builtins.seq (builtins.deepSeq checks true) ""
@@ -187,5 +197,6 @@ pkgs.runCommand "miniexpand-hm-eval-check"
     test "$TOK1_AFTER" != "$TOK2_AFTER"
 
     # Verify NixOS fcitx5 addon evaluation also succeeds cleanly
+    test ! -d "$XDG_STATE_HOME/miniexpand/recovery"
     echo "ok" > "$out"
   ''

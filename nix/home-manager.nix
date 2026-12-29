@@ -95,6 +95,12 @@ let
         resetOnHomeManagerSwitch
         warnOnUncommittedChanges
         ;
+      recoverySnapshot = {
+        inherit (cfg.runtime.recoverySnapshot)
+          enable
+          maxSnapshots
+          ;
+      };
     };
     lookup = {
       inherit (cfg.lookup)
@@ -298,6 +304,22 @@ in
         type = types.bool;
         default = true;
         description = "Warn in tray UI and send best-effort reset notification on Home Manager activation when changes are discarded.";
+      };
+      recoverySnapshot = {
+        enable = mkOption {
+          type = types.bool;
+          default = false;
+          description = ''
+            Opt-in: save a private (0700 dir / 0600 file) atomic recovery copy of pending overrides
+            under <stateDir>/recovery/ before activation reset clears them. Never loaded as active state.
+            If writing fails, the reset aborts and preserves overrides.
+          '';
+        };
+        maxSnapshots = mkOption {
+          type = types.ints.between 1 100;
+          default = 5;
+          description = "Maximum number of private recovery snapshot files retained when enabled.";
+        };
       };
     };
 

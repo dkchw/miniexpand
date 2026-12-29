@@ -82,10 +82,11 @@ void printHelp() {
         << "  diff [--json]                       Show pending temporary overrides vs base Nix config\n"
         << "  export [--format nix] [--profile ID --trigger TRIGGER] [--module | --relative] [--output PATH]\n"
         << "                                      Export changed configuration as valid Nix code\n"
-        << "  reset [--yes]                       Discard all temporary overrides\n"
+        << "  reset [--yes] [--keep-recovery [MAX]]\n"
+        << "                                      Discard all temporary overrides (optional private backup)\n"
         << "  validate [--config PATH]            Validate base JSON configuration\n"
         << "  doctor [--json]                     Run environment and integration diagnostics\n"
-        << "  internal activation-reset [--config PATH] [--state-dir DIR] [--runtime-dir DIR] [--notify]\n"
+        << "  internal activation-reset [--config PATH] [--state-dir DIR] [--runtime-dir DIR] [--notify] [--keep-recovery [MAX]]\n"
         << "                                      Home Manager activation reset hook\n";
 }
 
@@ -171,6 +172,7 @@ int cmdStatus(const std::vector<std::string> &args) {
             {"enabled", snap->effectiveEnabled},
             {"paused", !snap->effectiveEnabled},
             {"expansionMode", toString(snap->base.settings.expansionMode)},
+            {"automaticModeSupported", false},
             {"confirmKey", snap->base.settings.confirmKey},
             {"inlineSearchKey", snap->base.settings.inlineSearchKey},
             {"caseSensitive", snap->base.settings.caseSensitive},
@@ -192,8 +194,10 @@ int cmdStatus(const std::vector<std::string> &args) {
     }
 
     std::cout << "MiniExpand " << MINIEXPAND_VERSION << "\n";
-    std::cout << "State: " << (snap->effectiveEnabled ? "active" : "paused")
-              << " (" << toString(snap->base.settings.expansionMode) << " mode)\n";
+    std::cout << "State: " << (snap->effectiveEnabled ? "active" : "expansion paused (lookup available)")
+              << " (" << toString(snap->base.settings.expansionMode) << " mode"
+              << (snap->base.settings.expansionMode == ExpansionMode::Automatic ? " - UNSUPPORTED/NO-OP in V2" : "")
+              << ")\n";
     std::cout << "Base config: " << (snap->baseLoaded ? "valid" : "INVALID")
               << " (" << paths.configFile.string() << ")\n";
     std::cout << "Overrides: " << (snap->overridesValid ? "valid" : "INVALID (failed closed to base)") << "\n";
@@ -215,7 +219,7 @@ int cmdSetEnabled(bool enabled) {
         mr.ok = true;
         return mr;
     });
-    return handleMutationResult(res, enabled ? "Expansion resumed." : "Expansion paused.");
+    return handleMutationResult(res, enabled ? "Expansion resumed." : "Expansion paused (manual lookup remains available).");
 }
 
 int cmdProfile(const std::vector<std::string> &args) {
@@ -953,9 +957,22 @@ int cmdExport(const std::vector<std::string> &args) {
 
 int cmdReset(const std::vector<std::string> &args) {
     bool yes = false;
-    for (const auto &a : args) {
+    ResetOptions opts;
+    opts.resetBothStateDirs = false;
+    for (size_t i = 0; i < args.size(); ++i) {
+        const auto &a = args[i];
         if (a == "--yes" || a == "-y") yes = true;
-        else { std::cerr << "error: unknown option: " << a << "\n"; return kExitUsage; }
+        else if (a == "--keep-recovery") {
+            opts.enableRecoverySnapshot = true;
+            if (i + 1 < args.size() && args[i + 1].rfind("--", 0) != 0) {
+                int64_t val = 0;
+                if (!parseStrictInt64(args[++i], val) || val < 1 || val > 100) {
+                    std::cerr << "error: --keep-recovery MAX must be an integer between 1 and 100\n";
+                    return kExitUsage;
+                }
+                opts.maxRecoverySnapshots = static_cast<int>(val);
+            }
+        } else { std::cerr << "error: unknown option: " << a << "\n"; return kExitUsage; }
     }
     auto snap = loadSnapshot();
     if (!yes) {
@@ -971,13 +988,16 @@ int cmdReset(const std::vector<std::string> &args) {
             return kExitOk;
         }
     }
-    auto r = resetOverridesAtomic({}, false);
+    auto r = resetOverridesAtomic({}, opts);
     if (!r.ok) {
         std::cerr << "error: reset failed: " << r.error << "\n";
         return kExitRuntime;
     }
     std::cout << "Reset complete. Discarded " << r.discardedChanges
               << " temporary change(s) (revision " << r.newRevision << ").\n";
+    for (const auto &rf : r.recoveryFiles) {
+        std::cerr << "Saved private recovery snapshot: " << rf.string() << "\n";
+    }
     return kExitOk;
 }
 
@@ -1106,6 +1126,10 @@ int cmdDoctor(const char *argv0, const std::vector<std::string> &args) {
     line("wl-copy", hasWlCopy, hasWlCopy ? "available" : "not found (clipboard fallback unavailable)");
     line("rofi", hasRofi, hasRofi ? "available" : "not found (use Qt lookup backend)");
     line("notify-send", hasNotifySend, hasNotifySend ? "available" : "not found (activation notices printed to stderr)");
+    line("Expansion mode", snap->base.settings.expansionMode == ExpansionMode::Explicit,
+         snap->base.settings.expansionMode == ExpansionMode::Explicit
+             ? "explicit (confirmKey=" + snap->base.settings.confirmKey + ")"
+             : "automatic (UNSUPPORTED/NO-OP in V2; switch to explicit mode)");
     line("Wayland session", hasWayland, hasWayland ? std::string(std::getenv("WAYLAND_DISPLAY")) : "WAYLAND_DISPLAY unset");
     line("D-Bus session", hasDbus, hasDbus ? "DBUS_SESSION_BUS_ADDRESS set" : "unset");
     std::cout << "Desktop: " << (desktop ? desktop : "unknown")
@@ -1116,10 +1140,12 @@ int cmdDoctor(const char *argv0, const std::vector<std::string> &args) {
 
 int cmdInternal(const std::vector<std::string> &args) {
     if (args.empty() || args[0] != "activation-reset") {
-        std::cerr << "error: usage: miniexpand internal activation-reset [--config PATH] [--state-dir DIR] [--runtime-dir DIR] [--notify]\n";
+        std::cerr << "error: usage: miniexpand internal activation-reset [--config PATH] [--state-dir DIR] [--runtime-dir DIR] [--notify] [--keep-recovery [MAX]]\n";
         return kExitUsage;
     }
     PathOverrides ov;
+    ResetOptions opts;
+    opts.resetBothStateDirs = true;
     bool notify = false;
     for (size_t i = 1; i < args.size(); ++i) {
         if (args[i] == "--config" && i + 1 < args.size()) {
@@ -1130,21 +1156,34 @@ int cmdInternal(const std::vector<std::string> &args) {
             ov.runtimeDir = args[++i];
         } else if (args[i] == "--notify") {
             notify = true;
+        } else if (args[i] == "--keep-recovery") {
+            opts.enableRecoverySnapshot = true;
+            if (i + 1 < args.size() && args[i + 1].rfind("--", 0) != 0) {
+                int64_t val = 0;
+                if (!parseStrictInt64(args[++i], val) || val < 1 || val > 100) {
+                    std::cerr << "error: --keep-recovery MAX must be an integer between 1 and 100\n";
+                    return kExitUsage;
+                }
+                opts.maxRecoverySnapshots = static_cast<int>(val);
+            }
         } else {
             std::cerr << "error: unknown option: " << args[i] << "\n";
             return kExitUsage;
         }
     }
 
-    auto res = resetOverridesAtomic(ov, true);
+    auto res = resetOverridesAtomic(ov, opts);
     if (!res.ok) {
         std::cerr << "error: activation-reset failed: " << res.error << "\n";
         return kExitRuntime;
     }
     if (res.discardedChanges > 0) {
-        const std::string msg = "Home Manager activation discarded " +
-                                std::to_string(res.discardedChanges) +
-                                " temporary MiniExpand change(s).";
+        std::string msg = "Home Manager activation discarded " +
+                          std::to_string(res.discardedChanges) +
+                          " temporary MiniExpand change(s).";
+        if (!res.recoveryFiles.empty()) {
+            msg += " Private recovery snapshot saved in " + res.recoveryFiles.front().parent_path().string() + ".";
+        }
         std::cerr << "miniexpand: " << msg << "\n";
         if (notify) {
             (void)sendDesktopNotificationCli("MiniExpand temporary changes reset", msg);

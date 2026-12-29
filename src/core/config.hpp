@@ -33,11 +33,17 @@ struct SettingsConfig {
     bool disableInPasswordFields = true;
 };
 
+struct RecoverySnapshotConfig {
+    bool enable = false;
+    int maxSnapshots = 5;
+};
+
 struct RuntimeConfig {
     bool enable = true;
     bool persistAcrossReboot = true;
     bool resetOnHomeManagerSwitch = true;
     bool warnOnUncommittedChanges = true;
+    RecoverySnapshotConfig recoverySnapshot;
 };
 
 struct LookupConfig {

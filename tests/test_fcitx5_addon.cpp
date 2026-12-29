@@ -161,6 +161,26 @@ int main() {
         CHECK(!ic.keyEvent(tabSel));
         CHECK(ic.deleted.empty() && ic.committed.empty());
 
+        // 3b. Ctrl+Tab and Shift+Tab must NOT trigger explicit Tab expansion
+        ic.clearLog();
+        ic.surroundingText().setText("dx :dka", 7, 7);
+        ic.updateSurroundingText();
+        fcitx::KeyEvent ctrlTab(&ic, fcitx::Key(FcitxKey_Tab, fcitx::KeyState::Ctrl));
+        CHECK(!ic.keyEvent(ctrlTab));
+        fcitx::KeyEvent shiftTab(&ic, fcitx::Key(FcitxKey_Tab, fcitx::KeyState::Shift));
+        CHECK(!ic.keyEvent(shiftTab));
+        CHECK(ic.deleted.empty() && ic.committed.empty());
+
+        // 3c. Unfocused IC must NOT expand
+        ic.focusOut();
+        ic.clearLog();
+        ic.surroundingText().setText("dx :dka", 7, 7);
+        fcitx::KeyEvent tabUnfocused(&ic, fcitx::Key(FcitxKey_Tab));
+        CHECK(!ic.keyEvent(tabUnfocused));
+        CHECK(ic.deleted.empty() && ic.committed.empty());
+        ic.focusIn();
+        ic.setCapabilityFlags(fcitx::CapabilityFlag::SurroundingText);
+
         // 4. Password / Sensitive capability -> leave Tab untouched
         ic.clearLog();
         ic.setCapabilityFlags(fcitx::CapabilityFlags(fcitx::CapabilityFlag::SurroundingText) | fcitx::CapabilityFlag::Password);
@@ -190,6 +210,14 @@ int main() {
         CHECK(ic.deleted.empty() && ic.committed.empty());
         ic.inputPanel().reset();
 
+        // 6b. No-match Tab passes through untouched
+        ic.clearLog();
+        ic.surroundingText().setText("plain text", 10, 10);
+        ic.updateSurroundingText();
+        fcitx::KeyEvent tabNoMatch(&ic, fcitx::Key(FcitxKey_Tab));
+        CHECK(!ic.keyEvent(tabNoMatch));
+        CHECK(ic.deleted.empty() && ic.committed.empty());
+
         // 7. Inline search: Ctrl+; -> type "dka" -> Enter commits exact replacement
         ic.clearLog();
         fcitx::KeyEvent openInline(&ic, fcitx::Key(FcitxKey_semicolon, fcitx::KeyState::Ctrl));
@@ -203,6 +231,29 @@ int main() {
         CHECK(ic.keyEvent(enterKe));
         CHECK(ic.committed.size() == 1 && ic.committed[0] == "Diabetic ketoacidosis");
         CHECK(ic.inputPanel().empty());
+
+        // 7b. Mouse selection revalidation: focusOut cancels inline search; selection blocks candidate commit
+        ic.clearLog();
+        fcitx::KeyEvent openInlineMouse(&ic, fcitx::Key(FcitxKey_semicolon, fcitx::KeyState::Ctrl));
+        CHECK(ic.keyEvent(openInlineMouse));
+        auto candList = ic.inputPanel().candidateList();
+        CHECK(candList && !candList->empty());
+        ic.surroundingText().setText("selected :dka", 13, 0);
+        ic.updateSurroundingText();
+        candList->candidate(0).select(&ic); // simulates mouse click while selection appeared
+        CHECK(ic.committed.empty());
+        CHECK(ic.inputPanel().empty());
+
+        // 7c. Switch input method / focusOut cancels active inline search cleanly
+        ic.surroundingText().setText("clean", 5, 5);
+        ic.updateSurroundingText();
+        fcitx::KeyEvent openInlineFocus(&ic, fcitx::Key(FcitxKey_semicolon, fcitx::KeyState::Ctrl));
+        CHECK(ic.keyEvent(openInlineFocus));
+        CHECK(!ic.inputPanel().empty());
+        ic.focusOut();
+        CHECK(ic.inputPanel().empty());
+        ic.focusIn();
+        ic.setCapabilityFlags(fcitx::CapabilityFlag::SurroundingText);
 
         // 8. Inline search Escape cancels cleanly
         ic.clearLog();
@@ -226,19 +277,30 @@ int main() {
         fcitx::KeyEvent escPaused(&ic, fcitx::Key(FcitxKey_Escape));
         CHECK(ic.keyEvent(escPaused));
 
-        // 10. Automatic mode: expands on forward commit, suppresses echo & recursion
+        // 10. Automatic mode is intentionally disabled (safe no-op) in V2:
+        // cursor movement, mouse jump, paste, undo/redo, app edits, focus switches,
+        // stale surrounding text, and +1 delta must ALL leave text untouched.
         writeConfig(configFile, "automatic", true);
         addon->reloadConfig();
         ic.clearLog();
-        ic.surroundingText().setText("a", 1, 1);
+        ic.surroundingText().setText(":dka existing", 0, 0);
         ic.updateSurroundingText();
-        ic.surroundingText().setText("a :loop", 7, 7);
+        // Cursor move / mouse jump past existing trigger
+        ic.surroundingText().setText(":dka existing", 4, 4);
         ic.updateSurroundingText();
-        CHECK(ic.deleted.size() == 1 && ic.deleted[0].first == -5 && ic.deleted[0].second == 5);
-        CHECK(ic.committed.size() == 1 && ic.committed[0] == "prefix :loop");
-        // Echo update containing ":loop" MUST NOT recursively expand!
-        ic.clearLog();
-        ic.surroundingText().setText("a prefix :loop", 14, 14);
+        // Paste / app-generated edit ending in trigger
+        ic.surroundingText().setText("pasted :loop", 12, 12);
+        ic.updateSurroundingText();
+        // +1 delta ending in trigger
+        ic.surroundingText().setText("pasted :loo", 11, 11);
+        ic.updateSurroundingText();
+        ic.surroundingText().setText("pasted :loop", 12, 12);
+        ic.updateSurroundingText();
+        // Focus switch onto existing trigger
+        ic.focusOut();
+        ic.focusIn();
+        ic.setCapabilityFlags(fcitx::CapabilityFlag::SurroundingText);
+        ic.surroundingText().setText(":dka", 4, 4);
         ic.updateSurroundingText();
         CHECK(ic.deleted.empty() && ic.committed.empty());
 

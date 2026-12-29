@@ -115,6 +115,23 @@ void testModuleExports() {
         if (pr.exitCode != 0) {
             std::cerr << "Module parse failed:\n" << mod.nix << "\n" << pr.stderrData << "\n";
         }
+        // Evaluate full exported module and verify round-trip values match exactly
+        std::string evalExpr = "(" + mod.nix + ") {}";
+        auto ev = runProcess({"nix-instantiate", "--eval", "--strict", "--json", "-E", evalExpr}, "", true, true, 5000);
+        CHECK(ev.started && ev.exitCode == 0);
+        if (ev.exitCode == 0) {
+            auto doc = nlohmann::json::parse(ev.stdoutData, nullptr, false);
+            CHECK(!doc.is_discarded() && doc.is_object());
+            if (!doc.is_discarded() && doc.is_object()) {
+                const auto &root = doc["programs"]["miniexpand"];
+                CHECK(root["settings"]["enabled"] == false);
+                CHECK(root["profiles"]["medicine"]["priority"] == -10);
+                CHECK(root["profiles"]["german"]["enable"] == false);
+                CHECK(root["profiles"]["medicine"]["snippets"][":dka"]["enable"] == false);
+                CHECK(root["profiles"]["medicine"]["snippets"][":aki"]["replace"] ==
+                      "Literal ${name}, \"quoted\", C:\\tmp\nSecond line\tindented\r\nTrailing\n");
+            }
+        }
     }
 }
 

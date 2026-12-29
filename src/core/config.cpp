@@ -339,7 +339,8 @@ ParseResult<BaseConfig> parseBaseConfigJson(std::string_view jsonText) {
         }
         const json &r = *it;
         if (auto uerr = rejectUnknownKeys(r, {
-                "enable", "persistAcrossReboot", "resetOnHomeManagerSwitch", "warnOnUncommittedChanges"}, "config.runtime")) {
+                "enable", "persistAcrossReboot", "resetOnHomeManagerSwitch",
+                "warnOnUncommittedChanges", "recoverySnapshot"}, "config.runtime")) {
             result.error = *uerr;
             return result;
         }
@@ -351,6 +352,28 @@ ParseResult<BaseConfig> parseBaseConfigJson(std::string_view jsonText) {
         if (!err.empty()) { result.error = err; return result; }
         if (auto v = readOptionalBool(r, "warnOnUncommittedChanges", "config.runtime", err)) cfg.runtime.warnOnUncommittedChanges = *v;
         if (!err.empty()) { result.error = err; return result; }
+        if (auto rsIt = r.find("recoverySnapshot"); rsIt != r.end()) {
+            if (!rsIt->is_object()) {
+                result.error = "config.runtime.recoverySnapshot must be an object";
+                return result;
+            }
+            if (auto uerr = rejectUnknownKeys(*rsIt, {"enable", "maxSnapshots"}, "config.runtime.recoverySnapshot")) {
+                result.error = *uerr;
+                return result;
+            }
+            if (auto v = readOptionalBool(*rsIt, "enable", "config.runtime.recoverySnapshot", err)) {
+                cfg.runtime.recoverySnapshot.enable = *v;
+            }
+            if (!err.empty()) { result.error = err; return result; }
+            if (auto v = readOptionalInt64(*rsIt, "maxSnapshots", "config.runtime.recoverySnapshot", err)) {
+                if (*v < 1 || *v > 100) {
+                    result.error = "config.runtime.recoverySnapshot.maxSnapshots must be between 1 and 100";
+                    return result;
+                }
+                cfg.runtime.recoverySnapshot.maxSnapshots = static_cast<int>(*v);
+            }
+            if (!err.empty()) { result.error = err; return result; }
+        }
     }
 
     if (!cfg.runtime.resetOnHomeManagerSwitch) {

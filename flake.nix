@@ -78,6 +78,17 @@
         let
           pkgs = pkgsFor system;
           pkg = mkMiniExpand system;
+          preexistingAddon = pkgs.runCommand "preexisting-fcitx5-addon-fixture" { } ''
+            mkdir -p "$out/lib/fcitx5" "$out/share/fcitx5/addon"
+            touch "$out/lib/fcitx5/libpreexisting.so"
+            cat > "$out/share/fcitx5/addon/preexisting.conf" <<'EOF'
+            [Addon]
+            Name=PreexistingFixture
+            Type=SharedLibrary
+            Library=libpreexisting
+            Category=Module
+            EOF
+          '';
           nixosEval = nixpkgs.lib.nixosSystem {
             inherit system;
             modules = [
@@ -91,11 +102,18 @@
                 i18n.inputMethod = {
                   enable = true;
                   type = "fcitx5";
-                  fcitx5.addons = [ pkg ];
+                  fcitx5.addons = [
+                    preexistingAddon
+                    pkg
+                  ];
                 };
               }
             ];
           };
+          wrappedFcitx5 = nixosEval.config.i18n.inputMethod.package;
+          addonsList = nixosEval.config.i18n.inputMethod.fcitx5.addons;
+          hasMiniexpand = builtins.elem pkg addonsList;
+          hasPreexisting = builtins.elem preexistingAddon addonsList;
         in
         {
           build = pkg;
@@ -107,10 +125,19 @@
           nixos-fcitx5-eval =
             pkgs.runCommand "miniexpand-nixos-eval-check"
               {
-                addonsCount = builtins.length nixosEval.config.i18n.inputMethod.fcitx5.addons;
+                inherit wrappedFcitx5;
+                hasMiniexpand = if hasMiniexpand then "1" else "0";
+                hasPreexisting = if hasPreexisting then "1" else "0";
               }
               ''
-                test "$addonsCount" -ge 1
+                test "$hasMiniexpand" = "1"
+                test "$hasPreexisting" = "1"
+                # Verify wrapped fcitx5-with-addons actually exposes both addons & metadata
+                test -f "$wrappedFcitx5/lib/fcitx5/libminiexpand.so"
+                test -f "$wrappedFcitx5/share/fcitx5/addon/miniexpand.conf"
+                grep -q '^Library=libminiexpand$' "$wrappedFcitx5/share/fcitx5/addon/miniexpand.conf"
+                test -f "$wrappedFcitx5/lib/fcitx5/libpreexisting.so"
+                test -f "$wrappedFcitx5/share/fcitx5/addon/preexisting.conf"
                 echo "ok" > "$out"
               '';
         }

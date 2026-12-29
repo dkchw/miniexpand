@@ -124,8 +124,29 @@ QIcon renderAppIcon() {
 QIcon renderStatusIcon(bool paused, size_t pendingCount, const QPalette &palette) {
     QString name = "miniexpand-symbolic";
     QString res = ":/icons/miniexpand-symbolic.svg";
-    // Pending indicator is retained even when paused (per contract §7)
-    if (pendingCount > 0) {
+    if (paused && pendingCount > 0) {
+        // Distinct 4th state preserving the exact SVG geometry: muted base + diagonal slash + amber pending dot.
+        const QByteArray svg =
+            R"(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">)"
+            R"(<g stroke="#888888" stroke-width="4" stroke-linecap="round" stroke-linejoin="round" fill="none">)"
+            R"(<path d="M7 25 H17 M7 34 H17"/><path d="M23 30 H34 M29 25 L34 30 L29 35"/>)"
+            R"(<path d="M41 18 H57 M41 30 H57 M41 42 H57"/></g>)"
+            R"(<path d="M10 51 L54 7" stroke="#888888" stroke-width="4" stroke-linecap="round"/>)"
+            R"(<circle cx="56" cy="8" r="5" fill="#f59e0b"/></svg>)";
+        QSvgRenderer renderer(svg);
+        if (renderer.isValid()) {
+            QIcon icon;
+            for (int sz : {16, 22, 24, 32, 48, 64}) {
+                QPixmap pm(sz, sz);
+                pm.fill(Qt::transparent);
+                QPainter painter(&pm);
+                renderer.render(&painter);
+                icon.addPixmap(pm);
+            }
+            return icon;
+        }
+        res = ":/icons/miniexpand-pending-symbolic.svg";
+    } else if (pendingCount > 0) {
         name = "miniexpand-pending-symbolic";
         res = ":/icons/miniexpand-pending-symbolic.svg";
     } else if (paused) {
@@ -212,8 +233,8 @@ void ManagementWindow::buildUi() {
 
     header->addStretch(1);
 
-    pauseBtn_ = new QPushButton("Pause", this);
-    pauseBtn_->setAccessibleName("Toggle global pause");
+    pauseBtn_ = new QPushButton("Pause expansion", this);
+    pauseBtn_->setAccessibleName("Pause or resume text expansion (manual lookup remains available)");
     connect(pauseBtn_, &QPushButton::clicked, this, &ManagementWindow::onTogglePause);
     header->addWidget(pauseBtn_);
 
@@ -490,8 +511,8 @@ void ManagementWindow::refreshHeader() {
     if (!snap) return;
 
     const bool paused = !snap->effectiveEnabled;
-    statusBadge_->setText(paused ? "[Paused]" : "[Active]");
-    pauseBtn_->setText(paused ? "Resume" : "Pause");
+    statusBadge_->setText(paused ? "[Expansion paused]" : "[Active]");
+    pauseBtn_->setText(paused ? "Resume expansion" : "Pause expansion");
     pauseBtn_->setEnabled(snap->baseLoaded && snap->base.runtime.enable);
 
     const size_t pending = snap->pendingChangeCount;
@@ -507,6 +528,8 @@ void ManagementWindow::refreshHeader() {
 
     if (!snap->diagnostics.empty()) {
         showToast(QString::fromStdString(snap->diagnostics.front()), true);
+    } else if (snap->baseLoaded && snap->base.settings.expansionMode == ExpansionMode::Automatic) {
+        showToast("Automatic mode is disabled as unsupported in V2; switch to explicit mode (Tab) or inline search.", true);
     } else if (!snap->warnings.empty() && toastLabel_->text().isEmpty()) {
         showToast(QString::fromStdString(snap->warnings.front()), false);
     }
