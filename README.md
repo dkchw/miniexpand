@@ -18,7 +18,7 @@ No Electron, no network services, no telemetry, no privileged keyboard capture, 
 ## Quick Build & Check
 
 ```sh
-nix build github:dkchw/miniexpand/v2.0.1
+nix build tarball+https://github.com/dkchw/miniexpand/archive/refs/tags/v2.0.1.tar.gz
 # Or from a local checkout:
 nix build "path:$PWD"
 nix flake check "path:$PWD"

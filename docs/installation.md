@@ -1,6 +1,6 @@
 # MiniExpand — Installation and Deployment Guide
 
-> **Note:** Release `v2.0.1` is available via `github:dkchw/miniexpand/v2.0.1` (or follow `github:dkchw/miniexpand`). For local testing, you can also use `path:/path/to/miniexpand`.
+> This repository uses SHA-256 Git IDs. Nix 2.35.6 expects SHA-1 IDs for GitHub flake references. Use the release archive below or `tarball+https://github.com/dkchw/miniexpand/archive/refs/heads/main.tar.gz` to track main.
 
 ## 1. Developer Build
 
@@ -39,7 +39,7 @@ Merge into your existing flake, **always** following your host `nixpkgs` so Fcit
 
 ```nix
 inputs.miniexpand = {
-  url = "github:dkchw/miniexpand/v2.0.1"; # or "github:dkchw/miniexpand" to track main
+  url = "tarball+https://github.com/dkchw/miniexpand/archive/refs/tags/v2.0.1.tar.gz";
   inputs.nixpkgs.follows = "nixpkgs";
 };
 ```
