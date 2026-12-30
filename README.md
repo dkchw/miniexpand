@@ -18,10 +18,10 @@ No Electron, no network services, no telemetry, no privileged keyboard capture, 
 ## Quick Build & Check
 
 ```sh
-nix build github:dkchw/miniexpand/v2.0.0
+nix build github:dkchw/miniexpand/v2.0.1
 # Or from a local checkout:
-nix build
-nix flake check
+nix build "path:$PWD"
+nix flake check "path:$PWD"
 ./result/bin/miniexpand --help
 ```
 

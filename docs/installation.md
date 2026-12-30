@@ -1,13 +1,13 @@
 # MiniExpand — Installation and Deployment Guide
 
-> **Note:** Release `v2.0.0` is available via `github:dkchw/miniexpand/v2.0.0` (or follow `github:dkchw/miniexpand`). For local testing, you can also use `path:/path/to/miniexpand`.
+> **Note:** Release `v2.0.1` is available via `github:dkchw/miniexpand/v2.0.1` (or follow `github:dkchw/miniexpand`). For local testing, you can also use `path:/path/to/miniexpand`.
 
 ## 1. Developer Build
 
 On NixOS with flakes enabled:
 
 ```sh
-nix develop
+nix develop "path:$PWD"
 cmake -S . -B build -G Ninja
 cmake --build build
 ctest --test-dir build --output-on-failure
@@ -16,8 +16,8 @@ ctest --test-dir build --output-on-failure
 Full reproducible Nix package build and verification:
 
 ```sh
-nix build
-nix flake check
+nix build "path:$PWD"
+nix flake check "path:$PWD"
 ./result/bin/miniexpand --help
 ```
 
@@ -39,7 +39,7 @@ Merge into your existing flake, **always** following your host `nixpkgs` so Fcit
 
 ```nix
 inputs.miniexpand = {
-  url = "github:dkchw/miniexpand/v2.0.0"; # or "github:dkchw/miniexpand" to track main
+  url = "github:dkchw/miniexpand/v2.0.1"; # or "github:dkchw/miniexpand" to track main
   inputs.nixpkgs.follows = "nixpkgs";
 };
 ```

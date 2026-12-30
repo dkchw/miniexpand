@@ -9,7 +9,12 @@ jobs:
   nix-check:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      # Use the exact event revision without requiring SHA-256 Git support in checkout or Nix.
+      - name: Extract source archive
+        shell: bash
+        run: |
+          curl --fail --location --retry 3 "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/archive/$GITHUB_SHA.tar.gz" |
+            tar -xz --strip-components=1
       - uses: cachix/install-nix-action@v30
         with:
           extra_nix_config: |

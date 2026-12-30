@@ -20,11 +20,12 @@
 
 stdenv.mkDerivation {
   pname = "miniexpand";
-  version = "2.0.0";
+  version = lib.removeSuffix "\n" (builtins.readFile ../VERSION);
 
   src = lib.fileset.toSource {
     root = ../.;
     fileset = lib.fileset.unions [
+      ../VERSION
       ../CMakeLists.txt
       ../src
       ../data
@@ -75,9 +76,9 @@ stdenv.mkDerivation {
     runHook preCheck
     export HOME="$TMPDIR/home"
     export XDG_CACHE_HOME="$TMPDIR/cache"
-    export NIX_STATE_DIR="$TMPDIR/nix-state"
-    export NIX_STORE_DIR="/nix/store"
-    mkdir -p "$HOME" "$XDG_CACHE_HOME" "$NIX_STATE_DIR"
+    mkdir -p "$HOME" "$XDG_CACHE_HOME"
+    # Local builds may skip Nix assertions, but packaged builds must run them.
+    command -v nix-instantiate
     # Verify all required CTest suites are registered (never pass silently with 0 tests).
     CTEST_LIST="$(ctest -N)"
     echo "$CTEST_LIST"

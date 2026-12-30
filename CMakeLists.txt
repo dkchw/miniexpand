@@ -1,5 +1,7 @@
 cmake_minimum_required(VERSION 3.20)
-project(miniexpand VERSION 2.0.0 LANGUAGES CXX)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/VERSION")
+file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/VERSION" MINIEXPAND_RELEASE LIMIT_COUNT 1)
+project(miniexpand VERSION ${MINIEXPAND_RELEASE} LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -188,6 +190,12 @@ if(BUILD_TESTING)
     add_test(
         NAME cli_integration
         COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_cli.sh $<TARGET_FILE:miniexpand>
+    )
+
+    # Parsing and evaluating exported literals needs no store. Avoid concurrent
+    # SQLite initialization when CTest runs both suites in a fresh sandbox.
+    set_tests_properties(nix_export_unit cli_integration PROPERTIES
+        ENVIRONMENT "NIX_REMOTE=dummy://"
     )
 
     if(MINIEXPAND_BUILD_FCITX5)
