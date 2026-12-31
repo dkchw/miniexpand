@@ -39,7 +39,14 @@ private:
 
     void onPreKeyEvent(fcitx::KeyEvent &event);
     void onPostKeyEvent(fcitx::KeyEvent &event);
+    void onCommitString(fcitx::CommitStringEvent &event);
+    void onExternalDeleteSurrounding(fcitx::InputContext *ic);
+    void onSurroundingTextUpdated(fcitx::SurroundingTextUpdatedEvent &event);
     void onInvalidateContext(fcitx::InputContext *ic, bool destroyed = false);
+
+    void recordAutoCommitEvidence(fcitx::InputContext *ic, MiniExpandContextState *state, std::string_view utf8);
+    void handleAutoKeyEvent(fcitx::KeyEvent &event, MiniExpandContextState *state);
+    void tryAutomaticExpansion(fcitx::InputContext *ic, MiniExpandContextState *state);
 
     void handleInlineKeyEvent(fcitx::KeyEvent &event, MiniExpandContextState *state);
     void updateInlinePanel(fcitx::InputContext *ic, MiniExpandContextState *state);
@@ -57,6 +64,7 @@ private:
     std::vector<std::filesystem::path> watchedTargets_;
 
     std::shared_ptr<const Matcher> matcher_;
+    size_t maxTypedBufferBytes_ = 64;
     fcitx::Key confirmKey_;
     fcitx::Key inlineSearchKey_;
 };

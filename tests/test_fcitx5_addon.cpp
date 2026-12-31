@@ -277,9 +277,9 @@ int main() {
         fcitx::KeyEvent escPaused(&ic, fcitx::Key(FcitxKey_Escape));
         CHECK(ic.keyEvent(escPaused));
 
-        // 10. Automatic mode is intentionally disabled (safe no-op) in V2:
-        // cursor movement, mouse jump, paste, undo/redo, app edits, focus switches,
-        // stale surrounding text, and +1 delta must ALL leave text untouched.
+        // 10. Dual-verified automatic mode:
+        // (a) Cursor movement, mouse jump, paste, undo/redo, app edits, focus switch,
+        //     and unbacked +1 delta MUST all safely no-op!
         writeConfig(configFile, "automatic", true);
         addon->reloadConfig();
         ic.clearLog();
@@ -291,10 +291,15 @@ int main() {
         // Paste / app-generated edit ending in trigger
         ic.surroundingText().setText("pasted :loop", 12, 12);
         ic.updateSurroundingText();
-        // +1 delta ending in trigger
+        // +1 delta with NO keystroke evidence
         ic.surroundingText().setText("pasted :loo", 11, 11);
         ic.updateSurroundingText();
         ic.surroundingText().setText("pasted :loop", 12, 12);
+        ic.updateSurroundingText();
+        // Ctrl+V paste shortcut clears buffer and never triggers
+        fcitx::KeyEvent pasteKey(&ic, fcitx::Key(FcitxKey_v, fcitx::KeyState::Ctrl));
+        (void)ic.keyEvent(pasteKey);
+        ic.surroundingText().setText("x :dka", 6, 6);
         ic.updateSurroundingText();
         // Focus switch onto existing trigger
         ic.focusOut();
@@ -303,6 +308,108 @@ int main() {
         ic.surroundingText().setText(":dka", 4, 4);
         ic.updateSurroundingText();
         CHECK(ic.deleted.empty() && ic.committed.empty());
+
+        // (b) Genuine typed trigger with per-keystroke surrounding-text echo EXPANDS (no Tab needed!)
+        ic.clearLog();
+        ic.surroundingText().setText("hi ", 3, 3);
+        ic.updateSurroundingText();
+        std::string typed = "hi ";
+        for (fcitx::KeySym ks : {FcitxKey_colon, FcitxKey_d, FcitxKey_k, FcitxKey_a}) {
+            fcitx::KeyEvent ke(&ic, fcitx::Key(ks));
+            (void)ic.keyEvent(ke);
+            typed += fcitx::Key::keySymToUTF8(ks);
+            ic.surroundingText().setText(typed, static_cast<unsigned int>(typed.size()), static_cast<unsigned int>(typed.size()));
+            ic.updateSurroundingText();
+        }
+        CHECK(ic.deleted.size() == 1 && ic.deleted[0].first == -4 && ic.deleted[0].second == 4);
+        CHECK(ic.committed.size() == 1 && ic.committed[0] == "Diabetic ketoacidosis");
+
+        // (c) Echo update after recursive trigger (:loop -> "prefix :loop") MUST NOT recurse!
+        ic.clearLog();
+        ic.surroundingText().setText("hi Diabetic ketoacidosis ", 25, 25);
+        ic.updateSurroundingText();
+        typed = "hi Diabetic ketoacidosis ";
+        for (fcitx::KeySym ks : {FcitxKey_colon, FcitxKey_l, FcitxKey_o, FcitxKey_o, FcitxKey_p}) {
+            fcitx::KeyEvent ke(&ic, fcitx::Key(ks));
+            (void)ic.keyEvent(ke);
+        }
+        // Batched surrounding-text update arriving after fast typing!
+        typed += ":loop";
+        ic.surroundingText().setText(typed, static_cast<unsigned int>(typed.size()), static_cast<unsigned int>(typed.size()));
+        ic.updateSurroundingText();
+        CHECK(ic.deleted.size() == 1 && ic.deleted[0].first == -5 && ic.deleted[0].second == 5);
+        CHECK(ic.committed.size() == 1 && ic.committed[0] == "prefix :loop");
+        ic.clearLog();
+        ic.surroundingText().setText("hi Diabetic ketoacidosis prefix :loop", 37, 37);
+        ic.updateSurroundingText();
+        CHECK(ic.deleted.empty() && ic.committed.empty());
+
+        // (d) BackSpace recovery during trigger entry (":dkx" + BackSpace + "a" -> expands ":dka")
+        ic.clearLog();
+        ic.surroundingText().setText("", 0, 0);
+        ic.updateSurroundingText();
+        typed.clear();
+        for (fcitx::KeySym ks : {FcitxKey_colon, FcitxKey_d, FcitxKey_k, FcitxKey_x}) {
+            fcitx::KeyEvent ke(&ic, fcitx::Key(ks));
+            (void)ic.keyEvent(ke);
+            typed += fcitx::Key::keySymToUTF8(ks);
+            ic.surroundingText().setText(typed, static_cast<unsigned int>(typed.size()), static_cast<unsigned int>(typed.size()));
+            ic.updateSurroundingText();
+        }
+        fcitx::KeyEvent bs(&ic, fcitx::Key(FcitxKey_BackSpace));
+        (void)ic.keyEvent(bs);
+        typed.pop_back();
+        ic.surroundingText().setText(typed, static_cast<unsigned int>(typed.size()), static_cast<unsigned int>(typed.size()));
+        ic.updateSurroundingText();
+        fcitx::KeyEvent keyA(&ic, fcitx::Key(FcitxKey_a));
+        (void)ic.keyEvent(keyA);
+        typed.push_back('a');
+        ic.surroundingText().setText(typed, static_cast<unsigned int>(typed.size()), static_cast<unsigned int>(typed.size()));
+        ic.updateSurroundingText();
+        CHECK(ic.deleted.size() == 1 && ic.deleted[0].first == -4 && ic.deleted[0].second == 4);
+        CHECK(ic.committed.size() == 1 && ic.committed[0] == "Diabetic ketoacidosis");
+
+        // (e) Missing SurroundingText capability in automatic mode MUST NOT delete/commit
+        ic.clearLog();
+        ic.setCapabilityFlags(fcitx::CapabilityFlag::NoFlag);
+        for (fcitx::KeySym ks : {FcitxKey_colon, FcitxKey_d, FcitxKey_k, FcitxKey_a}) {
+            fcitx::KeyEvent ke(&ic, fcitx::Key(ks));
+            (void)ic.keyEvent(ke);
+        }
+        CHECK(ic.deleted.empty() && ic.committed.empty());
+
+        // (f) Typing only final 'a' after landing on existing ":dk" via cursor move MUST NOT expand
+        ic.clearLog();
+        ic.setCapabilityFlags(fcitx::CapabilityFlag::SurroundingText);
+        ic.surroundingText().setText(":dk", 3, 3);
+        ic.updateSurroundingText();
+        fcitx::KeyEvent loneA(&ic, fcitx::Key(FcitxKey_a));
+        (void)ic.keyEvent(loneA);
+        ic.surroundingText().setText(":dka", 4, 4);
+        ic.updateSurroundingText();
+        CHECK(ic.deleted.empty() && ic.committed.empty());
+
+        // (g) External deleteSurroundingText (e.g. IME rewrite like Lotus) clears typedBuffer
+        ic.clearLog();
+        ic.surroundingText().setText("", 0, 0);
+        ic.updateSurroundingText();
+        typed.clear();
+        for (fcitx::KeySym ks : {FcitxKey_colon, FcitxKey_d, FcitxKey_k}) {
+            fcitx::KeyEvent ke(&ic, fcitx::Key(ks));
+            (void)ic.keyEvent(ke);
+            typed += fcitx::Key::keySymToUTF8(ks);
+            ic.surroundingText().setText(typed, static_cast<unsigned int>(typed.size()), static_cast<unsigned int>(typed.size()));
+            ic.updateSurroundingText();
+        }
+        ic.deleteSurroundingText(-1, 1);
+        ic.commitString("k");
+        ic.surroundingText().setText(":dk", 3, 3);
+        ic.updateSurroundingText();
+        fcitx::KeyEvent loneA2(&ic, fcitx::Key(FcitxKey_a));
+        (void)ic.keyEvent(loneA2);
+        ic.surroundingText().setText(":dka", 4, 4);
+        ic.updateSurroundingText();
+        CHECK(ic.deleted.size() == 1 && ic.committed.size() == 1 && ic.committed[0] == "k");
 
         instance.exit(failures > 0 ? 1 : 0);
     });

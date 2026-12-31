@@ -255,7 +255,11 @@ in
           "automatic"
         ];
         default = "explicit";
-        description = "Expansion trigger mode. \"explicit\" (default) waits for confirmKey; \"automatic\" is capability-gated.";
+        description = ''
+          Expansion trigger mode. "explicit" (default) waits for confirmKey; "automatic" expands on
+          the last character of a trigger using dual verification (fresh key/IM commit evidence within
+          500 ms + exact surrounding-text cursor delta and suffix + bounded in-memory typed buffer).
+        '';
       };
       confirmKey = mkOption {
         type = types.str;

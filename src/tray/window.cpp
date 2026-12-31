@@ -528,8 +528,6 @@ void ManagementWindow::refreshHeader() {
 
     if (!snap->diagnostics.empty()) {
         showToast(QString::fromStdString(snap->diagnostics.front()), true);
-    } else if (snap->baseLoaded && snap->base.settings.expansionMode == ExpansionMode::Automatic) {
-        showToast("Automatic mode is disabled as unsupported in V2; switch to explicit mode (Tab) or inline search.", true);
     } else if (!snap->warnings.empty() && toastLabel_->text().isEmpty()) {
         showToast(QString::fromStdString(snap->warnings.front()), false);
     }

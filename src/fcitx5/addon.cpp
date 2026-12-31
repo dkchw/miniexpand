@@ -10,6 +10,7 @@
 #include <fcitx/inputcontextmanager.h>
 #include <fcitx/inputpanel.h>
 
+#include <algorithm>
 #include <cstdint>
 #include <string>
 
@@ -18,9 +19,20 @@ namespace miniexpand::fcitx_addon {
 namespace {
 
 constexpr uint64_t kDebounceUsec = 50000; // 50 ms
+constexpr uint64_t kAutoEvidenceWindowUsec = 500000; // 500 ms
 
 bool isUsableKeySym(const fcitx::Key &key) {
     return key.isValid();
+}
+
+void trimTypedBuffer(std::string &buf, size_t maxBytes) {
+    if (buf.size() <= maxBytes) return;
+    size_t drop = buf.size() - maxBytes;
+    // Advance drop to a UTF-8 codepoint start byte so buffer stays valid UTF-8.
+    while (drop < buf.size() && (static_cast<uint8_t>(buf[drop]) & 0xC0) == 0x80) {
+        ++drop;
+    }
+    buf.erase(0, drop);
 }
 
 } // namespace
@@ -43,11 +55,25 @@ MiniExpandAddon::MiniExpandAddon(fcitx::Instance *instance)
         fcitx::EventWatcherPhase::PostInputMethod,
         [this](fcitx::KeyEvent &event) { onPostKeyEvent(event); }));
 
-    // Automatic mode is intentionally disabled in V2: Fcitx5's SurroundingTextUpdatedEvent
-    // carries no origin/reason metadata to distinguish freshly typed commits from mouse clicks,
-    // cursor movement, paste, undo/redo, or app-generated edits. Explicit mode remains default.
+    // Dual-verified automatic mode watchers: require BOTH fresh key/IM-commit evidence
+    // (within 500 ms) AND corroborating SurroundingTextUpdated (exact cursor delta + suffix).
+    eventHandlers_.push_back(instance_->watchEvent<fcitx::EventType::InputContextCommitString>(
+        fcitx::EventWatcherPhase::PostInputMethod,
+        [this](fcitx::CommitStringEvent &event) { onCommitString(event); }));
+    eventHandlers_.push_back(instance_->watchEvent<fcitx::EventType::InputContextCommitStringWithCursor>(
+        fcitx::EventWatcherPhase::PostInputMethod,
+        [this](fcitx::CommitStringWithCursorEvent &event) { onExternalDeleteSurrounding(event.inputContext()); }));
+    eventHandlers_.push_back(instance_->watchEvent(
+        fcitx::EventType::InputContextDeleteSurroundingText,
+        fcitx::EventWatcherPhase::PostInputMethod,
+        [this](fcitx::Event &event) {
+            onExternalDeleteSurrounding(static_cast<fcitx::InputContextEvent &>(event).inputContext());
+        }));
+    eventHandlers_.push_back(instance_->watchEvent<fcitx::EventType::InputContextSurroundingTextUpdated>(
+        fcitx::EventWatcherPhase::PostInputMethod,
+        [this](fcitx::SurroundingTextUpdatedEvent &event) { onSurroundingTextUpdated(event); }));
 
-    // Invalidation hooks: clear pending inline state on focus, reset, IM switch, capability change, destroy
+    // Invalidation hooks: clear pending inline and auto state on focus, reset, IM switch, capability change, destroy
     eventHandlers_.push_back(instance_->watchEvent<fcitx::EventType::InputContextFocusIn>(
         fcitx::EventWatcherPhase::PreInputMethod,
         [this](fcitx::FocusInEvent &event) { onInvalidateContext(event.inputContext()); }));
@@ -80,6 +106,15 @@ void MiniExpandAddon::reloadConfig() {
     auto snap = loadSnapshot();
     matcher_ = std::make_shared<Matcher>(snap);
 
+    size_t maxTriggerBytes = 0;
+    for (const auto &s : snap->snippets) {
+        if (s.status == SnippetStatus::Active && s.trigger.size() > maxTriggerBytes) {
+            maxTriggerBytes = s.trigger.size();
+        }
+    }
+    // Bound transient typedBuffer to the longest active trigger (with small headroom for UTF-8 case folding).
+    maxTypedBufferBytes_ = std::max<size_t>(16, maxTriggerBytes * 2);
+
     fcitx::Key parsedConfirm(snap->base.settings.confirmKey);
     confirmKey_ = isUsableKeySym(parsedConfirm) ? parsedConfirm : fcitx::Key(FcitxKey_Tab);
 
@@ -100,9 +135,8 @@ void MiniExpandAddon::reloadConfig() {
         FCITX_WARN() << "MiniExpand diagnostic: " << diag;
     }
     if (snap->baseLoaded && snap->base.settings.expansionMode == ExpansionMode::Automatic) {
-        FCITX_WARN() << "MiniExpand automatic mode is disabled as unsupported on general Fcitx5 "
-                        "frontends (SurroundingTextUpdatedEvent lacks commit origin metadata). "
-                        "No automatic expansions will occur; use explicit mode or inline search.";
+        FCITX_INFO() << "MiniExpand automatic mode enabled (dual-verified: requires fresh key/IM commit "
+                        "evidence within 500 ms + exact surrounding-text cursor delta and suffix match).";
     }
 
     // Re-arm directory watcher if active state directory changed
@@ -286,9 +320,260 @@ void MiniExpandAddon::onPostKeyEvent(fcitx::KeyEvent &event) {
         return;
     }
 
-    // Explicit confirm-key expansion (default mode). Automatic mode is safely disabled in V2.
+    // Explicit confirm-key expansion (default) or dual-verified automatic keystroke evidence.
     if (snap->base.settings.expansionMode == ExpansionMode::Explicit && event.check(confirmKey_)) {
         tryExplicitExpansion(event, state);
+    } else if (snap->base.settings.expansionMode == ExpansionMode::Automatic) {
+        handleAutoKeyEvent(event, state);
+    }
+}
+
+void MiniExpandAddon::recordAutoCommitEvidence(
+    fcitx::InputContext *ic,
+    MiniExpandContextState *state,
+    std::string_view utf8) {
+    if (!ic || !state || utf8.empty() || !isValidUtf8(utf8) || hasForbiddenControlChars(utf8, false)) {
+        return;
+    }
+    auto cpCount = utf8CodepointCount(utf8);
+    if (!cpCount.has_value() || *cpCount == 0) {
+        return;
+    }
+
+    const uint64_t nowUs = fcitx::now(CLOCK_MONOTONIC);
+    if (state->hasPendingCommit &&
+        (state->pendingContextUuid != ic->uuid() ||
+         nowUs - state->pendingTimestampUs > kAutoEvidenceWindowUsec)) {
+        state->clearAutoState();
+    }
+
+    if (!state->hasPendingCommit) {
+        state->hasPendingCommit = true;
+        state->pendingContextUuid = ic->uuid();
+        state->pendingText.clear();
+        state->pendingCodepoints = 0;
+        if (state->lastConfirmedValid) {
+            state->pendingHasAnchor = true;
+            state->pendingAnchorCursor = state->lastConfirmedCursor;
+        } else if (ic->capabilityFlags().test(fcitx::CapabilityFlag::SurroundingText) &&
+                   ic->surroundingText().isValid() &&
+                   ic->surroundingText().cursor() == ic->surroundingText().anchor()) {
+            state->pendingHasAnchor = true;
+            state->pendingAnchorCursor = ic->surroundingText().cursor();
+        } else {
+            state->pendingHasAnchor = false;
+            state->pendingAnchorCursor = 0;
+        }
+    }
+
+    state->awaitingBackspaceEcho = false;
+    state->pendingText.append(utf8);
+    state->pendingCodepoints += *cpCount;
+    state->pendingTimestampUs = nowUs;
+
+    state->typedBuffer.append(utf8);
+    trimTypedBuffer(state->typedBuffer, maxTypedBufferBytes_);
+}
+
+void MiniExpandAddon::handleAutoKeyEvent(fcitx::KeyEvent &event, MiniExpandContextState *state) {
+    auto *ic = event.inputContext();
+    const auto snap = matcher_->snapshot();
+    if (!snap || !snap->effectiveEnabled || !ic || !ic->hasFocus() ||
+        isContextUnsafe(ic) || hasActiveComposition(ic)) {
+        state->clearAutoState();
+        return;
+    }
+    const auto key = event.key();
+    if (key.isModifier()) {
+        return;
+    }
+
+    // Any Ctrl/Alt/Super shortcut (paste Ctrl+V, undo Ctrl+Z, redo Ctrl+Y, select-all Ctrl+A, etc.)
+    // immediately invalidates the typed buffer and pending commit evidence.
+    if (key.states().test(fcitx::KeyState::Ctrl) ||
+        key.states().test(fcitx::KeyState::Alt) ||
+        key.states().test(fcitx::KeyState::Super)) {
+        state->clearAutoState();
+        return;
+    }
+
+    if (key.check(FcitxKey_BackSpace)) {
+        // Never allow selection deletion or backspace itself to trigger expansion.
+        if (ic->capabilityFlags().test(fcitx::CapabilityFlag::SurroundingText) &&
+            ic->surroundingText().isValid() &&
+            ic->surroundingText().cursor() != ic->surroundingText().anchor()) {
+            state->clearAutoState();
+            return;
+        }
+        if (state->hasPendingCommit && popLastUtf8Codepoint(state->pendingText) && state->pendingCodepoints > 0) {
+            state->pendingCodepoints -= 1;
+            if (state->pendingCodepoints == 0) {
+                state->clearPendingCommit();
+            }
+        } else if (state->lastConfirmedValid && state->lastConfirmedCursor > 0) {
+            state->awaitingBackspaceEcho = true;
+            state->expectedBackspaceCursor = state->lastConfirmedCursor - 1;
+            state->backspaceTimestampUs = fcitx::now(CLOCK_MONOTONIC);
+        } else {
+            state->clearAutoState();
+            return;
+        }
+        if (!popLastUtf8Codepoint(state->typedBuffer)) {
+            state->clearAutoState();
+        }
+        return;
+    }
+
+    if (key.isCursorMove() ||
+        key.check(FcitxKey_Return) || key.check(FcitxKey_KP_Enter) ||
+        key.check(FcitxKey_Tab) || key.check(FcitxKey_ISO_Left_Tab) ||
+        key.check(FcitxKey_Escape) || key.check(FcitxKey_Delete) ||
+        key.check(FcitxKey_Insert)) {
+        state->clearAutoState();
+        return;
+    }
+
+    std::string utf8 = fcitx::Key::keySymToUTF8(key.sym());
+    if (utf8.empty() || hasForbiddenControlChars(utf8, false)) {
+        state->clearAutoState();
+        return;
+    }
+
+    recordAutoCommitEvidence(ic, state, utf8);
+}
+
+void MiniExpandAddon::onCommitString(fcitx::CommitStringEvent &event) {
+    auto *ic = event.inputContext();
+    if (!ic || !matcher_) return;
+    auto *state = ic->propertyFor(&stateFactory_);
+    if (!state || state->reentrancyDepth > 0 || state->inlineActive) return;
+
+    const auto snap = matcher_->snapshot();
+    if (!snap || !snap->baseLoaded || !snap->effectiveEnabled ||
+        snap->base.settings.expansionMode != ExpansionMode::Automatic) {
+        return;
+    }
+    if (!ic->hasFocus() || isContextUnsafe(ic) || hasActiveComposition(ic)) {
+        state->clearAutoState();
+        return;
+    }
+    recordAutoCommitEvidence(ic, state, event.text());
+}
+
+void MiniExpandAddon::onExternalDeleteSurrounding(fcitx::InputContext *ic) {
+    if (!ic) return;
+    auto *state = ic->propertyFor(&stateFactory_);
+    if (!state || state->reentrancyDepth > 0) return;
+    state->clearAutoState();
+}
+
+void MiniExpandAddon::onSurroundingTextUpdated(fcitx::SurroundingTextUpdatedEvent &event) {
+    auto *ic = event.inputContext();
+    if (!ic || !matcher_) return;
+    auto *state = ic->propertyFor(&stateFactory_);
+    if (!state || state->inlineActive || state->reentrancyDepth > 0) return;
+
+    const auto snap = matcher_->snapshot();
+    if (!snap || !snap->baseLoaded || snap->base.settings.expansionMode != ExpansionMode::Automatic) {
+        return;
+    }
+    tryAutomaticExpansion(ic, state);
+}
+
+void MiniExpandAddon::tryAutomaticExpansion(fcitx::InputContext *ic, MiniExpandContextState *state) {
+    const auto snap = matcher_->snapshot();
+    if (!snap || !snap->effectiveEnabled || !ic->hasFocus() ||
+        ic->frontendName() == "xim" || isContextUnsafe(ic) || hasActiveComposition(ic)) {
+        state->clearAutoState();
+        return;
+    }
+
+    std::string_view beforeCursor;
+    unsigned int cursor = 0;
+    if (!canUseSurroundingText(ic, beforeCursor, cursor)) {
+        state->clearAutoState();
+        return;
+    }
+
+    const uint64_t nowUs = fcitx::now(CLOCK_MONOTONIC);
+
+    // Handle expected echo from a single-character BackSpace during trigger entry.
+    if (state->awaitingBackspaceEcho) {
+        const bool ok = (nowUs - state->backspaceTimestampUs <= kAutoEvidenceWindowUsec) &&
+                        (cursor == state->expectedBackspaceCursor);
+        state->awaitingBackspaceEcho = false;
+        if (!ok) {
+            state->clearAutoState();
+        }
+        state->lastConfirmedValid = true;
+        state->lastConfirmedCursor = cursor;
+        return;
+    }
+
+    // Without fresh pending commit evidence, treat this update as navigation/paste/undo/app edit.
+    if (!state->hasPendingCommit ||
+        state->pendingContextUuid != ic->uuid() ||
+        nowUs - state->pendingTimestampUs > kAutoEvidenceWindowUsec) {
+        state->clearAutoState();
+        state->lastConfirmedValid = true;
+        state->lastConfirmedCursor = cursor;
+        return;
+    }
+
+    // Require exact cursor delta when anchor was known.
+    if (state->pendingHasAnchor) {
+        const uint64_t expectedCursor = static_cast<uint64_t>(state->pendingAnchorCursor) +
+                                        static_cast<uint64_t>(state->pendingCodepoints);
+        if (static_cast<uint64_t>(cursor) != expectedCursor) {
+            state->clearAutoState();
+            state->lastConfirmedValid = true;
+            state->lastConfirmedCursor = cursor;
+            return;
+        }
+    }
+
+    // Require the newly confirmed surrounding text to end with the exact committed characters.
+    if (beforeCursor.size() < state->pendingText.size() ||
+        beforeCursor.substr(beforeCursor.size() - state->pendingText.size()) != state->pendingText) {
+        state->clearAutoState();
+        state->lastConfirmedValid = true;
+        state->lastConfirmedCursor = cursor;
+        return;
+    }
+
+    // Evidence verified! Consume pending commit while retaining bounded typedBuffer.
+    state->clearPendingCommit();
+    state->lastConfirmedValid = true;
+    state->lastConfirmedCursor = cursor;
+
+    // Dual-verify match against BOTH fresh surrounding text AND consecutive typedBuffer.
+    auto surrMatch = matcher_->matchSuffix(beforeCursor, /*requireBoundary=*/true);
+    if (!surrMatch.has_value() || !surrMatch->snippet) {
+        return;
+    }
+    auto typedMatch = matcher_->matchSuffix(state->typedBuffer, /*requireBoundary=*/false);
+    if (!typedMatch.has_value() || typedMatch->snippet != surrMatch->snippet) {
+        return;
+    }
+
+    const size_t delChars = surrMatch->matchedOriginalCodepoints;
+    if (delChars == 0 || delChars > cursor) {
+        return;
+    }
+
+    // Final safety revalidation immediately before separate non-atomic delete + commit requests.
+    if (!ic->hasFocus() || isContextUnsafe(ic) || hasActiveComposition(ic) ||
+        !ic->surroundingText().isValid() ||
+        ic->surroundingText().cursor() != ic->surroundingText().anchor()) {
+        state->clearAutoState();
+        return;
+    }
+
+    ReentrancyGuard guard(state->reentrancyDepth);
+    state->clearAutoState(); // prevents echo/recursion even if replacement contains a trigger
+    ic->deleteSurroundingText(-static_cast<int>(delChars), static_cast<unsigned int>(delChars));
+    if (!surrMatch->snippet->replace.empty()) {
+        ic->commitString(surrMatch->snippet->replace);
     }
 }
 

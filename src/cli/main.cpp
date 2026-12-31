@@ -172,7 +172,8 @@ int cmdStatus(const std::vector<std::string> &args) {
             {"enabled", snap->effectiveEnabled},
             {"paused", !snap->effectiveEnabled},
             {"expansionMode", toString(snap->base.settings.expansionMode)},
-            {"automaticModeSupported", false},
+            {"automaticModeSupported", true},
+            {"automaticModePolicy", "dual-verified"},
             {"confirmKey", snap->base.settings.confirmKey},
             {"inlineSearchKey", snap->base.settings.inlineSearchKey},
             {"caseSensitive", snap->base.settings.caseSensitive},
@@ -196,7 +197,7 @@ int cmdStatus(const std::vector<std::string> &args) {
     std::cout << "MiniExpand " << MINIEXPAND_VERSION << "\n";
     std::cout << "State: " << (snap->effectiveEnabled ? "active" : "expansion paused (lookup available)")
               << " (" << toString(snap->base.settings.expansionMode) << " mode"
-              << (snap->base.settings.expansionMode == ExpansionMode::Automatic ? " - UNSUPPORTED/NO-OP in V2" : "")
+              << (snap->base.settings.expansionMode == ExpansionMode::Automatic ? " - dual-verified" : "")
               << ")\n";
     std::cout << "Base config: " << (snap->baseLoaded ? "valid" : "INVALID")
               << " (" << paths.configFile.string() << ")\n";
@@ -1126,10 +1127,10 @@ int cmdDoctor(const char *argv0, const std::vector<std::string> &args) {
     line("wl-copy", hasWlCopy, hasWlCopy ? "available" : "not found (clipboard fallback unavailable)");
     line("rofi", hasRofi, hasRofi ? "available" : "not found (use Qt lookup backend)");
     line("notify-send", hasNotifySend, hasNotifySend ? "available" : "not found (activation notices printed to stderr)");
-    line("Expansion mode", snap->base.settings.expansionMode == ExpansionMode::Explicit,
+    line("Expansion mode", true,
          snap->base.settings.expansionMode == ExpansionMode::Explicit
              ? "explicit (confirmKey=" + snap->base.settings.confirmKey + ")"
-             : "automatic (UNSUPPORTED/NO-OP in V2; switch to explicit mode)");
+             : "automatic (dual-verified: key/IM commit + exact surrounding text; no Tab needed)");
     line("Wayland session", hasWayland, hasWayland ? std::string(std::getenv("WAYLAND_DISPLAY")) : "WAYLAND_DISPLAY unset");
     line("D-Bus session", hasDbus, hasDbus ? "DBUS_SESSION_BUS_ADDRESS set" : "unset");
     std::cout << "Desktop: " << (desktop ? desktop : "unknown")

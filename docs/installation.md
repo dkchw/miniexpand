@@ -39,7 +39,7 @@ Merge into your existing flake, **always** following your host `nixpkgs` so Fcit
 
 ```nix
 inputs.miniexpand = {
-  url = "tarball+https://github.com/dkchw/miniexpand/archive/refs/tags/v2.0.1.tar.gz";
+  url = "tarball+https://github.com/dkchw/miniexpand/archive/refs/tags/v2.1.0.tar.gz";
   inputs.nixpkgs.follows = "nixpkgs";
 };
 ```
@@ -165,7 +165,7 @@ Explicit exported files are outside the runtime reset lifecycle. Copying Nix nev
 |---|---|
 | `x86_64-linux` Nix build & CTest (5/5 suites) | Verified |
 | `aarch64-linux` Nix build | Unverified |
-| Headless Fcitx5 5.1.25 addon (`libminiexpand.so`, explicit Tab, combining marks, unfocused/Ctrl+Tab/Shift+Tab/selection/password/preedit/missing-cap guards, inline search + mouse selection revalidation + focusOut cancel, pause preserves inline search, automatic mode safely disabled/no-op) | Verified |
+| Headless Fcitx5 5.1.25 addon (`libminiexpand.so`, explicit Tab, combining marks, unfocused/Ctrl+Tab/Shift+Tab/selection/password/preedit/missing-cap guards, inline search + mouse selection revalidation + focusOut cancel, pause preserves inline search, dual-verified automatic mode incl. batched echo, BackSpace recovery, recursion guard, paste/cursor-jump/missing-cap/external-delete safety) | Verified |
 | Wrapped NixOS `fcitx5-with-addons` check (exact membership of MiniExpand + preexisting addon fixture + exposed `.so`/`.conf`) | Verified |
 | Live KDE Wayland `miniexpand-tray` (SNI, D-Bus `io.github.dkchw.MiniExpand`, single-instance forwarding, clean exit) | Verified |
 | Live KDE Wayland Fcitx5 native expansion (Qt/GTK/Firefox/Chromium/terminal/XWayland) | Unverified — requires system rebuild + relogin |
